@@ -1,10 +1,12 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { FileUp, Sparkles, MapPin, AlertCircle, Users, Send, Map, TrendingUp, Navigation } from 'lucide-react';
+import { FileUp, Sparkles, MapPin, AlertCircle, Users, Send, Map, TrendingUp, Navigation, Play, CheckCircle2, Flag, Tag } from 'lucide-react';
 import { useResponsive } from './hooks/useResponsive';
 import BarcodeScanner from './components/BarcodeScanner';
 import RoutePreviewMap from './components/RoutePreviewMap';
 import BaseLocationSelector from './components/BaseLocationSelector';
 import CreativeMode from './components/CreativeMode';
+import SubrouteExecutor from './components/SubrouteExecutor';
+import RouteClosingModal from './components/RouteClosingModal';
 import { fetchWithAuth } from './api_client';
 
 export default function RouteAnalysisView() {
@@ -28,12 +30,18 @@ export default function RouteAnalysisView() {
   const [importRouteValue, setImportRouteValue] = useState('');
   const [hasRomaneio, setHasRomaneio] = useState(false);
   const [sessionId, setSessionId] = useState(null);
+  const [sessionName, setSessionName] = useState('');
+  const [savingName, setSavingName] = useState(false);
   const [importAnalysis, setImportAnalysis] = useState(null);
   const [numDeliverers, setNumDeliverers] = useState(2);
   const [routes, setRoutes] = useState([]);
   const [assignments, setAssignments] = useState({});
-  const [autoOptimizeAfterImport, setAutoOptimizeAfterImport] = useState(false);
   const [editorInitialBlank, setEditorInitialBlank] = useState(false);
+  const [executingRoute, setExecutingRoute] = useState(null); // { route, index }
+  const [subrouteBanner, setSubrouteBanner] = useState('');
+  const [showClosingModal, setShowClosingModal] = useState(false);
+  const [closingSummary, setClosingSummary] = useState(null);
+  const [finalizingSession, setFinalizingSession] = useState(false);
   
   // ===== LOCALIZAÇÃO DA BASE =====
   const [baseAddress, setBaseAddress] = useState('');
@@ -47,6 +55,33 @@ export default function RouteAnalysisView() {
   const fileInputRef = useRef(null);
   const [showScanner, setShowScanner] = useState(false);
 
+  const refreshSessionState = async () => {
+    try {
+      const r = await fetchWithAuth(`/session/state`);
+      const data = await r.json();
+      if (data.active) {
+        if (data.has_romaneio) {
+          setHasRomaneio(true);
+          setSessionId(data.session_id);
+          if (data.session_name) setSessionName(data.session_name);
+          if (data.num_deliverers) setNumDeliverers(data.num_deliverers);
+          if (data.base_lat) setBaseLat(data.base_lat);
+          if (data.base_lng) setBaseLng(data.base_lng);
+          if (data.routes && data.routes.length > 0) {
+            setRoutes(data.routes);
+            setAssignments(data.assignments || {});
+          }
+          fetchWithAuth(`/session/report`)
+            .then(resp => resp.json())
+            .then(rep => setImportAnalysis(rep))
+            .catch(e => console.error("Erro recarregar report", e));
+        }
+      }
+    } catch (e) {
+      console.error("Erro ao checar estado", e);
+    }
+  };
+
   useEffect(() => {
     // 1. Carregar Entregadores
     fetchWithAuth(`/admin/team`)
@@ -55,35 +90,66 @@ export default function RouteAnalysisView() {
       .catch(() => setDeliverers([]));
 
     // 2. Restaurar Estado da Sessão (Cross-Device)
-    fetchWithAuth(`/session/state`)
-      .then(r => r.json())
-      .then(data => {
-        if (data.active) {
-          console.log("Restaurando sessão:", data);
-          if (data.has_romaneio) {
-            setRoteirizadorMode('automatic');
-            setEditorInitialBlank(false);
-            setHasRomaneio(true);
-            setSessionId(data.session_id);
-            if (data.route_value) setImportRouteValue(data.route_value);
-            if (data.num_deliverers) setNumDeliverers(data.num_deliverers);
-            
-            // Restaura rotas se houver
-            if (data.routes && data.routes.length > 0) {
-              setRoutes(data.routes);
-              setAssignments(data.assignments || {});
-            }
-            
-            // Recarrega relatório visual
-            fetchWithAuth(`/session/report`)
-               .then(r => r.json())
-               .then(data => setImportAnalysis(data))
-               .catch(e => console.error("Erro recarregar report", e));
-          }
-        }
-      })
-      .catch(e => console.error("Erro ao checar estado", e));
+    refreshSessionState();
   }, []);
+
+  const handleRenameSession = async (customName) => {
+    const targetName = (customName ?? sessionName).trim();
+    if (!sessionId || !targetName) return;
+    setSavingName(true);
+    try {
+      const res = await fetchWithAuth('/api/session/rename', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sessionId, session_name: targetName }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.session_name) setSessionName(data.session_name);
+      }
+    } catch (e) {
+      console.error('Erro ao renomear sessão:', e);
+    } finally {
+      setSavingName(false);
+    }
+  };
+
+  const handleFinalizeSessionWithFinance = async ({ revenue = 0, cost = 0 }) => {
+    if (!sessionId) return;
+    setFinalizingSession(true);
+    try {
+      const res = await fetchWithAuth('/api/session/finalize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          session_id: sessionId,
+          revenue,
+          other_costs: cost,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Falha ao finalizar sessão');
+      }
+      setShowClosingModal(false);
+      setExecutingRoute(null);
+      setSubrouteBanner('');
+      alert(`✅ "${sessionName || 'Rota'}" finalizada e salva no Histórico!`);
+      // Limpa tela para o próximo romaneio
+      setHasRomaneio(false);
+      setSessionId(null);
+      setSessionName('');
+      setImportAnalysis(null);
+      setRoutes([]);
+      setAssignments({});
+      setImportRouteValue('');
+      setFile(null);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setFinalizingSession(false);
+    }
+  };
 
   // ====== ABA 1: ANÁLISE SIMPLES POR ENDEREÇOS ======
   
@@ -207,22 +273,16 @@ export default function RouteAnalysisView() {
         total_packages: data.session_total_packages || data.total_addresses,
         romaneios: [{
           id: data.romaneio_id,
-          filename: file.name,
+          filename: file?.name || 'Endereços colados',
           uploaded_at: new Date().toISOString(),
           package_count: data.total_addresses
         }]
       });
+      if (data.session_name) setSessionName(data.session_name);
       
       // Limpar arquivo
       setFile(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
-      
-      // Atualizar valor inicial se ainda não definido
-      if (!importRouteValue && data.route_value) {
-        setImportRouteValue(data.route_value.toString());
-      }
-      // sinaliza que devemos rodar otimização automaticamente (se possível)
-      setAutoOptimizeAfterImport(true);
 
     } catch (err) {
       setError(err.message);
@@ -318,31 +378,22 @@ export default function RouteAnalysisView() {
       return;
     }
 
-    if (!importRouteValue) {
-      setError('Informe o valor total da sessão antes de otimizar');
-      return;
-    }
-
     setLoading(true);
     setError(null);
     setRoutes([]);
 
     try {
-      // 1. Salvar valor da rota na sessão
-      await fetchWithAuth('/api/session/route-value', {
-        method: 'POST',
-        body: JSON.stringify({
-          value: Number(importRouteValue),
-          session_id: sessionId
-        })
-      });
+      // Se o usuário digitou um nome personalizado, garante que está salvo
+      if (sessionName.trim()) {
+        await handleRenameSession(sessionName.trim());
+      }
 
-      // 2. Chamar endpoint CORRETO de divisão de rotas (com base location)
+      // Chamar endpoint de divisão de rotas (sem exigir valor financeiro antecipado)
       const res = await fetchWithAuth('/api/routes/divide-and-assign', {
         method: 'POST',
         body: JSON.stringify({ 
           session_id: sessionId,
-          num_deliverers: Number(numDeliverers),
+          num_deliverers: Number(numDeliverers) || 1,
           deliverer_ids: [],
           base_lat: baseLat,
           base_lng: baseLng
@@ -354,24 +405,9 @@ export default function RouteAnalysisView() {
         throw new Error(errData.detail || 'Falha ao otimizar rotas');
       }
 
-      const data = await res.json();
-      
-      // Mapear retorno do backend para formato esperado pelo frontend
-      const totalPackages = (data.routes || []).reduce((sum, rt) => sum + (rt.total_packages || rt.total_points || 0), 0) || 1;
-      const mappedRoutes = (data.routes || []).map(r => ({
-        route_id: r.route_id,
-        total_stops: r.total_stops ?? r.total_points,
-        total_packages: r.total_packages ?? r.total_points,
-        percentage_load: Math.round((r.total_packages || r.total_points || 0) / totalPackages * 100),
-        color: r.color,
-        map_url: r.map_url || null,  // Usar map_url do backend
-        points_sample: r.points_sample || []
-      }));
-      
-      setRoutes(mappedRoutes);
-      setAssignments(data.assignments || {});
+      await res.json();
+      await refreshSessionState();
       setEditorInitialBlank(false);
-      setRoteirizadorMode('creative');
     } catch (err) {
       setError(err.message);
     } finally {
@@ -545,20 +581,69 @@ export default function RouteAnalysisView() {
     }
   };
 
-  // Se uma importação acabou de ocorrer, dispara otimização automaticamente
-  useEffect(() => {
-    if (autoOptimizeAfterImport && sessionId) {
-      // reset flag para evitar loops
-      setAutoOptimizeAfterImport(false);
-      // chama otimização (usa valor atual de numDeliverers/base)
-      // Aguardamos um tick para garantir que o estado UI foi atualizado
-      setTimeout(() => {
-        handleOptimize().catch(e => console.error('Auto-optimize falhou', e));
-      }, 200);
-    }
-  }, [autoOptimizeAfterImport, sessionId]);
-
   const allAssigned = routes.length > 0 && routes.every((r) => assignments[r.route_id]);
+  const someAssigned = routes.some((r) => assignments[r.route_id]);
+
+  const computeSessionSummary = () => {
+    const total = routes.reduce((acc, r) => acc + (r.total_packages || r.stops?.length || 0), 0);
+    const delivered = routes.reduce((acc, r) => acc + (r.delivered_count || 0), 0);
+    const failed = routes.reduce((acc, r) => acc + (r.failed_count || 0), 0);
+    return { total, delivered, failed, subroutesCount: routes.length };
+  };
+
+  // Se o Admin abriu uma subrota para executar diretamente (estilo Rota Rápida)
+  if (executingRoute) {
+    return (
+      <>
+        <SubrouteExecutor
+          sessionId={sessionId}
+          sessionName={sessionName || `Sessão ${sessionId?.slice(0, 8) || ''}`}
+          route={executingRoute.route}
+          routeIndex={executingRoute.index}
+          baseLat={baseLat}
+          baseLng={baseLng}
+          onBack={() => {
+            setExecutingRoute(null);
+            refreshSessionState();
+          }}
+          onRouteUpdated={(updatedRoute) => {
+            setRoutes((prev) =>
+              prev.map((r) => ((r.route_id || r.id) === (updatedRoute.route_id || updatedRoute.id) ? { ...r, ...updatedRoute } : r))
+            );
+            setExecutingRoute((prev) => (prev ? { ...prev, route: updatedRoute } : null));
+          }}
+          onSubrouteCompleted={(updatedRoute, summary) => {
+            setRoutes((prev) =>
+              prev.map((r) => ((r.route_id || r.id) === (updatedRoute.route_id || updatedRoute.id) ? { ...r, ...updatedRoute } : r))
+            );
+            setExecutingRoute(null);
+            setSubrouteBanner(
+              `✅ Rota ${executingRoute.index + 1} concluída! (${summary.routes_completed}/${summary.routes_total} subrotas finalizadas). Selecione a próxima subrota.`
+            );
+            refreshSessionState();
+          }}
+          onAllRoutesCompleted={(summary) => {
+            setClosingSummary({
+              total: summary?.total_packages ?? computeSessionSummary().total,
+              delivered: summary?.delivered ?? computeSessionSummary().delivered,
+              failed: summary?.failed ?? computeSessionSummary().failed,
+              subroutesCount: summary?.routes_total ?? routes.length,
+            });
+            setShowClosingModal(true);
+          }}
+        />
+        <RouteClosingModal
+          open={showClosingModal}
+          title="Todas as Subrotas Concluídas!"
+          subtitle={`"${sessionName || 'Rota do Romaneio'}" (${routes.length} subrotas) — informe os valores antes de salvar no Histórico:`}
+          summary={closingSummary || computeSessionSummary()}
+          saving={finalizingSession}
+          onCancel={() => setShowClosingModal(false)}
+          onConfirm={handleFinalizeSessionWithFinance}
+        />
+      </>
+    );
+  }
 
   return (
     <div className="space-y-6 animate-fade-in pb-20">
@@ -647,14 +732,11 @@ export default function RouteAnalysisView() {
           ) : (
             <CreativeMode 
               sessionId={sessionId} 
-              sessionBase={{lat: baseLat, lng: baseLng}} 
-              onSaved={(savedData) => {
-                if (savedData?.routes?.length) {
-                  setRoutes(savedData.routes);
-                  setAssignments(savedData.assignments || {});
-                }
+              sessionBase={{lat: baseLat, lng: baseLng}}
+              initialBlank={editorInitialBlank}
+              onSaved={async () => {
                 setRoteirizadorMode('automatic');
-                handleSessionReport();
+                await refreshSessionState();
               }} 
             />
           )}
@@ -710,21 +792,33 @@ export default function RouteAnalysisView() {
             </button>
           ) : (
             <div className="space-y-4">
-              {/* Value Input (antes de otimizar) */}
+              {/* Nome Personalizado da Rota / Sessão */}
               <div className={`bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 ${responsive.isDesktop ? 'p-6' : 'p-4'}`}>
-                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-2">
-                  💰 Valor Inicial da Sessão (R$)
+                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-2 flex items-center gap-2">
+                  <Tag size={16} className="text-purple-600" />
+                  Nome desta Rota (como vai aparecer no Histórico)
                 </label>
-                <div className="relative">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 font-bold">R$</span>
+                <div className="flex gap-2">
                   <input
-                    type="number"
-                    value={importRouteValue}
-                    onChange={(e) => setImportRouteValue(e.target.value)}
-                    placeholder="500.00"
-                    className="input-premium !pl-10"
+                    type="text"
+                    value={sessionName}
+                    onChange={(e) => setSessionName(e.target.value)}
+                    onBlur={() => handleRenameSession()}
+                    placeholder="Ex: Rota Shopee, Romaneio Manhã..."
+                    className="input-premium flex-1"
                   />
+                  <button
+                    type="button"
+                    disabled={savingName || !sessionName.trim()}
+                    onClick={() => handleRenameSession()}
+                    className="px-4 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-sm disabled:opacity-50"
+                  >
+                    {savingName ? '...' : 'Salvar'}
+                  </button>
                 </div>
+                <p className="text-xs text-gray-400 mt-1.5">
+                  Todas as subrotas (Rota 1, 2, 3...) ficarão agrupadas dentro deste nome no Histórico.
+                </p>
               </div>
 
               {/* Seção: Romaneios Importados */}
@@ -956,20 +1050,56 @@ export default function RouteAnalysisView() {
             </div>
           )}
 
-          {/* Routes & Assignment */}
+          {/* Subrotas da Sessão (Execução Direta + Atribuição Opcional) */}
           {routes.length > 0 && (
             <div className="space-y-4 animate-fade-in-up">
-              <h3 className="font-bold text-xl text-gray-900 dark:text-white flex items-center gap-2">
-                <Users size={24} className="text-purple-600" />
-                Atribuição de Entregadores
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-bold text-xl text-gray-900 dark:text-white flex items-center gap-2">
+                    <Navigation size={22} className="text-purple-600" />
+                    {sessionName || 'Subrotas do Romaneio'} ({routes.length} {routes.length === 1 ? 'subrota' : 'subrotas'})
+                  </h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    Execute qualquer subrota direto por aqui (estilo Rota Rápida) ou delegue para um entregador.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClosingSummary(computeSessionSummary());
+                    setShowClosingModal(true);
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-md"
+                >
+                  <Flag size={15} /> Finalizar Rota Completa
+                </button>
+              </div>
+
+              {subrouteBanner && (
+                <div className="bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200 rounded-xl p-3.5 text-sm font-bold flex items-center justify-between gap-2">
+                  <span>{subrouteBanner}</span>
+                  <button onClick={() => setSubrouteBanner('')} className="text-emerald-600 hover:text-emerald-800 px-1">✕</button>
+                </div>
+              )}
               
               <div className={`grid gap-4 ${responsive.isDesktop ? 'grid-cols-2' : 'grid-cols-1'}`}>
-                {routes.map((route, idx) => (
+                {routes.map((route, idx) => {
+                  const delivered = route.delivered_count || 0;
+                  const failed = route.failed_count || 0;
+                  const total = route.total_packages || route.stops?.length || 0;
+                  const done = delivered + failed;
+                  const isCompleted = Boolean(route.is_completed) || (total > 0 && done >= total);
+                  const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+
+                  return (
                   <div 
                     key={route.route_id} 
-                    className="bg-white dark:bg-gray-800 rounded-xl p-5 border-2 border-gray-100 dark:border-gray-700 hover:border-purple-200 dark:hover:border-purple-900 transition-all shadow-sm"
-                    style={{ borderLeftColor: route.color, borderLeftWidth: '4px' }}
+                    className={`bg-white dark:bg-gray-800 rounded-xl p-5 border-2 transition-all shadow-sm ${
+                      isCompleted
+                        ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50/30 dark:bg-emerald-900/10'
+                        : 'border-gray-100 dark:border-gray-700 hover:border-purple-200 dark:hover:border-purple-900'
+                    }`}
+                    style={{ borderLeftColor: route.color, borderLeftWidth: '5px' }}
                   >
                     <div className="flex justify-between items-start mb-3">
                       <div className="flex items-center gap-2">
@@ -978,8 +1108,17 @@ export default function RouteAnalysisView() {
                           style={{ backgroundColor: route.color }}
                         />
                         <div>
-                          <p className="font-bold text-lg text-gray-900 dark:text-white">Rota {idx + 1}</p>
-                          <p className="text-sm text-gray-500">{route.total_stops ?? '-'} paradas • {route.total_packages ?? '-'} pacotes</p>
+                          <p className="font-bold text-lg text-gray-900 dark:text-white flex items-center gap-2">
+                            Rota {idx + 1}
+                            {isCompleted && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-black bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 px-2 py-0.5 rounded-full">
+                                <CheckCircle2 size={12} /> Concluída
+                              </span>
+                            )}
+                          </p>
+                          <p className="text-sm text-gray-500">
+                            {total} pacotes • {done}/{total} finalizados ({pct}%)
+                          </p>
                         </div>
                       </div>
                       <div className="bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 px-3 py-1 rounded-full text-xs font-bold">
@@ -987,7 +1126,15 @@ export default function RouteAnalysisView() {
                       </div>
                     </div>
 
-                    {/* MAPA VISUAL DA ROTA - mesmo que o entregador recebe */}
+                    {/* Barra de progresso da subrota */}
+                    <div className="w-full h-2 bg-gray-100 dark:bg-gray-700 rounded-full overflow-hidden mb-3">
+                      <div
+                        className="h-full bg-emerald-500 transition-all"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+
+                    {/* MAPA VISUAL DA ROTA */}
                     {route.points_sample && route.points_sample.length > 0 && (
                       <div className="mb-4">
                         <RoutePreviewMap
@@ -996,75 +1143,81 @@ export default function RouteAnalysisView() {
                           baseLng={baseLng}
                           color={route.color}
                           routeIndex={idx}
-                          height="200px"
+                          height="190px"
                           geometry={route.geometry || route.route_geometry || null}
                         />
-                        <div className="bg-gray-50 dark:bg-gray-700 p-2 rounded-b-lg text-xs text-gray-600 dark:text-gray-300 flex justify-between items-center">
-                          <span>📍 {route.total_stops} paradas partindo da base</span>
-                          <span style={{color: route.color}} className="font-bold">● Rota {idx + 1}</span>
-                        </div>
                       </div>
                     )}
 
-                    {/* Botão Ver Mapa */}
-                    <div className="mb-4">
-                      <a
-                        href={route.map_url || `https://www.google.com/maps/search/?api=1&query=${route.points_sample?.[0]?.lat || 0},${route.points_sample?.[0]?.lng || 0}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-2 text-sm font-bold text-green-600 dark:text-green-400 hover:underline bg-green-50 dark:bg-green-900/20 px-3 py-2 rounded-lg w-full justify-center transition-colors hover:bg-green-100"
-                      >
-                        <Map size={16} /> 🗺️ Ver Rota no Google Maps
-                      </a>
-                    </div>
-                    
-                    <label className="block text-xs font-bold text-gray-500 uppercase mb-1">Entregador Responsável</label>
-                    <select
-                      value={String(assignments[route.route_id] || '')}
-                      onChange={(e) => {
-                        const value = e.target.value;
-                        console.log('📋 Select onChange:', route.route_id, value);
-                        handleAssign(route.route_id, value);
-                      }}
-                      className="w-full p-3 border border-gray-300 dark:border-gray-600 rounded-lg bg-gray-50 dark:bg-gray-700 text-gray-900 dark:text-white font-medium focus:ring-2 focus:ring-purple-500 outline-none cursor-pointer"
+                    {/* Botão Principal: Executar Subrota Diretamente */}
+                    <button
+                      type="button"
+                      onClick={() => setExecutingRoute({ route, index: idx })}
+                      className={`w-full mb-3 py-3 rounded-xl font-black text-sm flex items-center justify-center gap-2 shadow-md transition-all active:scale-95 ${
+                        isCompleted
+                          ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-200'
+                          : 'bg-blue-600 hover:bg-blue-700 text-white'
+                      }`}
                     >
-                      <option value="">-- Selecione --</option>
-                      {deliverers.map(d => (
-                        <option key={d.id} value={String(d.id)}>{d.name}</option>
-                      ))}
-                    </select>
+                      <Play size={16} />
+                      {isCompleted ? `Revisar Rota ${idx + 1}` : done > 0 ? `Continuar Rota ${idx + 1}` : `Executar Rota ${idx + 1} agora`}
+                    </button>
+
+                    {/* Atribuição Opcional para Equipe */}
+                    <div className="pt-2 border-t border-gray-100 dark:border-gray-700">
+                      <label className="block text-[11px] font-bold text-gray-400 uppercase mb-1">
+                        Opcional: Delegar para entregador
+                      </label>
+                      <select
+                        value={String(assignments[route.route_id] || '')}
+                        onChange={(e) => {
+                          const value = e.target.value;
+                          handleAssign(route.route_id, value);
+                        }}
+                        className="w-full p-2.5 text-sm border border-gray-200 dark:border-gray-600 rounded-lg bg-gray-50 dark:bg-gray-700 text-gray-900 dark:text-white font-medium focus:ring-2 focus:ring-purple-500 outline-none cursor-pointer"
+                      >
+                        <option value="">Eu mesmo (Admin)</option>
+                        {deliverers.map(d => (
+                          <option key={d.id} value={String(d.id)}>{d.name}</option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
-                ))}
+                );
+                })}
               </div>
 
-              <div className="space-y-3 pt-4">
-                <button
-                  onClick={handleStartRoutes}
-                  disabled={!allAssigned || loading}
-                  className={`w-full flex items-center justify-center gap-2 text-lg ${allAssigned ? 'btn-success' : 'btn-secondary !cursor-not-allowed !opacity-50'}`}
-                >
-                  {loading ? 'Enviando...' : (
-                    <>
-                      <Send size={24} />
-                      Confirmar e Enviar Rotas
-                    </>
-                  )}
-                </button>
-                
-                <button
-                  onClick={() => {
-                    alert('✅ Rotas enviadas! Agora vá para a aba MAPAS para visualizar ou inicie a Separação.');
-                  }}
-                  className="w-full btn-secondary flex items-center justify-center gap-2"
-                >
-                  <Map size={20} />
-                  Ver Rotas no Mapa
-                </button>
-              </div>
+              {someAssigned && (
+                <div className="pt-2">
+                  <button
+                    onClick={handleStartRoutes}
+                    disabled={!allAssigned || loading}
+                    className={`w-full flex items-center justify-center gap-2 text-base ${allAssigned ? 'btn-success' : 'btn-secondary !cursor-not-allowed !opacity-60'}`}
+                  >
+                    {loading ? 'Enviando...' : (
+                      <>
+                        <Send size={20} />
+                        Enviar Rotas Atribuídas para Equipe
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
       )}
+
+      {/* Modal de Fechamento Financeiro (Valor Recebido + Custo) */}
+      <RouteClosingModal
+        open={showClosingModal}
+        title="Finalizar Rota Completa"
+        subtitle={`"${sessionName || 'Rota do Romaneio'}" (${routes.length} subrotas) — informe os valores antes de salvar no Histórico:`}
+        summary={closingSummary || computeSessionSummary()}
+        saving={finalizingSession}
+        onCancel={() => setShowClosingModal(false)}
+        onConfirm={handleFinalizeSessionWithFinance}
+      />
 
       {/* BarcodeScanner Modal */}
       {showScanner && (

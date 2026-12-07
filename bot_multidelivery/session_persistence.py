@@ -135,6 +135,8 @@ class SessionStore:
                         session_db.is_finalized = session.is_finalized
                         session_db.finalized_at = session.finalized_at
                         session_db.current_step = session.current_step
+                        session_db.revenue_value = getattr(session, 'route_value', 0.0)
+                        session_db.cost_value = getattr(session, 'cost_value', 0.0)
                         session_db.romaneios_data = romaneios_data
                         
                         # Remove rotas antigas
@@ -153,6 +155,8 @@ class SessionStore:
                             is_finalized=session.is_finalized,
                             finalized_at=session.finalized_at,
                             current_step=session.current_step,
+                            revenue_value=getattr(session, 'route_value', 0.0),
+                            cost_value=getattr(session, 'cost_value', 0.0),
                             romaneios_data=romaneios_data
                         )
                         db_session.add(session_db)
@@ -241,6 +245,8 @@ class SessionStore:
                 'is_finalized': session.is_finalized,
                 'finalized_at': session.finalized_at.isoformat() if session.finalized_at else None,
                 'current_step': session.current_step,
+                'route_value': getattr(session, 'route_value', 0.0),
+                'cost_value': getattr(session, 'cost_value', 0.0),
                 'romaneios': [
                     {
                         'id': r.id,
@@ -357,6 +363,9 @@ class SessionStore:
                             delivered_packages=route_db.delivered_packages or [],
                             map_file=route_db.map_file
                         )
+                        if optimized and route.pending_count == 0:
+                            from .session import RouteStatus
+                            route.status = RouteStatus.COMPLETED
                         routes.append(route)
                     
                     return DailySession(
@@ -372,7 +381,9 @@ class SessionStore:
                         routes=routes,
                         is_finalized=session_db.is_finalized,
                         finalized_at=session_db.finalized_at,
-                        current_step=session_db.current_step or 'idle'
+                        current_step=session_db.current_step or 'idle',
+                        route_value=float(getattr(session_db, 'revenue_value', None) or 0.0),
+                        cost_value=float(getattr(session_db, 'cost_value', None) or 0.0),
                     )
             except Exception as e:
                 print(f"⚠️ Erro ao carregar sessão do PostgreSQL: {e}, tentando JSON")

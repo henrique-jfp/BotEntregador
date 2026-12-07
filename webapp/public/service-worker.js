@@ -4,7 +4,7 @@
  */
 
 // Bump this version to force clients to refresh cached assets on next load
-const CACHE_VERSION = 'v2.0.5-mobilefix';
+const CACHE_VERSION = 'v2.0.6-romaneio-pro';
 const CACHE_NAME = `bot-entregador-${CACHE_VERSION}`;
 
 // Recursos estáticos para cache (sempre disponíveis offline)

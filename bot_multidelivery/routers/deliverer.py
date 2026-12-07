@@ -142,12 +142,11 @@ async def get_deliverer_route(
                 "message": "Nenhuma sessão ativa no momento."
             }
         
-        # 3. Procurar rota do entregador
-        user_route = None
-        for route in session.routes:
-            if route.assigned_to_telegram_id == user_id:
-                user_route = route
-                break
+        # 3. Procurar rota do entregador (prioriza primeira rota ainda não concluída caso tenha múltiplas subrotas)
+        user_routes = [r for r in session.routes if r.assigned_to_telegram_id == user_id]
+        user_route = next((r for r in user_routes if r.status != RouteStatus.COMPLETED and r.pending_count > 0), None)
+        if not user_route and user_routes:
+            user_route = user_routes[0]
         
         if not user_route:
             # Retornar objeto neutro em vez de erro para permitir que o frontend carregue

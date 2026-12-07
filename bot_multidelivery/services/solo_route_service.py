@@ -309,6 +309,8 @@ async def create_optimized_solo_route(
         "total_stops": len(ordered_stops),
         "delivered_count": 0,
         "failed_count": 0,
+        "revenue_value": None,
+        "cost_value": None,
         "created_at": now.isoformat(),
         "started_at": None,
         "completed_at": None,
@@ -339,6 +341,8 @@ def _row_to_dict(row: SoloRouteDB) -> Dict:
         "total_stops": row.total_stops or len(row.stops or []),
         "delivered_count": row.delivered_count or 0,
         "failed_count": row.failed_count or 0,
+        "revenue_value": getattr(row, "revenue_value", None),
+        "cost_value": getattr(row, "cost_value", None),
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "started_at": row.started_at.isoformat() if getattr(row, "started_at", None) else None,
         "completed_at": row.completed_at.isoformat() if row.completed_at else None,
@@ -369,6 +373,8 @@ def _save_solo_route(data: Dict) -> None:
                 existing.stops = data["stops"]
                 existing.delivered_count = data["delivered_count"]
                 existing.failed_count = data["failed_count"]
+                existing.revenue_value = data.get("revenue_value")
+                existing.cost_value = data.get("cost_value")
                 existing.actual_duration_min = data.get("actual_duration_min")
                 existing.started_at = (
                     datetime.fromisoformat(data["started_at"]) if data.get("started_at") else None
@@ -397,6 +403,8 @@ def _save_solo_route(data: Dict) -> None:
                         total_stops=data["total_stops"],
                         delivered_count=data["delivered_count"],
                         failed_count=data["failed_count"],
+                        revenue_value=data.get("revenue_value"),
+                        cost_value=data.get("cost_value"),
                         created_at=datetime.fromisoformat(data["created_at"]) if data.get("created_at") else datetime.now(),
                         started_at=datetime.fromisoformat(data["started_at"]) if data.get("started_at") else None,
                         completed_at=datetime.fromisoformat(data["completed_at"]) if data.get("completed_at") else None,
@@ -504,22 +512,29 @@ def update_solo_stop_status(
     route["stops"] = stops
     route["delivered_count"] = delivered
     route["failed_count"] = failed
-    if all_done:
-        now_iso = datetime.now().isoformat()
-        route["status"] = "completed"
-        route["completed_at"] = now_iso
-        route["actual_duration_min"] = _compute_actual_duration_min(route.get("started_at"), now_iso)
+    route["all_stops_done"] = all_done
+    # Nota: não fecha status='completed' automaticamente aqui para permitir
+    # que o fluxo de fechamento financeiro (valor recebido + custo) salve tudo junto via /finish.
 
     _save_solo_route(route)
     return route
 
 
-def finish_solo_route(route_id: str, name: Optional[str] = None) -> Optional[Dict]:
+def finish_solo_route(
+    route_id: str,
+    name: Optional[str] = None,
+    revenue_value: Optional[float] = None,
+    cost_value: Optional[float] = None,
+) -> Optional[Dict]:
     route = get_solo_route(route_id)
     if not route:
         return None
     if name and name.strip():
         route["name"] = name.strip()
+    if revenue_value is not None:
+        route["revenue_value"] = float(revenue_value)
+    if cost_value is not None:
+        route["cost_value"] = float(cost_value)
     now_iso = route.get("completed_at") or datetime.now().isoformat()
     route["status"] = "completed"
     route["completed_at"] = now_iso

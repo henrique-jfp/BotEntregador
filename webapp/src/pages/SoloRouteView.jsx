@@ -25,6 +25,7 @@ import {
 import { fetchSafe } from '../api_client'
 import AddressAutocompleteInput from '../components/AddressAutocompleteInput'
 import SoloRouteMap from '../components/SoloRouteMap'
+import RouteClosingModal from '../components/RouteClosingModal'
 
 const FAILURE_REASONS = [
   'Cliente Ausente',
@@ -81,6 +82,7 @@ export default function SoloRouteView({ onGoToHistory }) {
   const [markingStop, setMarkingStop] = useState(null)
   const [finishNameInput, setFinishNameInput] = useState('')
   const [finishing, setFinishing] = useState(false)
+  const [showClosingModal, setShowClosingModal] = useState(false)
   const [startingRoute, setStartingRoute] = useState(false)
   const [cancelingRoute, setCancelingRoute] = useState(false)
   const [showMap, setShowMap] = useState(true)
@@ -347,6 +349,10 @@ export default function SoloRouteView({ onGoToHistory }) {
       setActiveRoute(json.route)
       setFailureModalStop(null)
       setCustomFailureReason('')
+      // Quando o último pacote da rota rápida é finalizado, abre o modal financeiro (valor recebido + custo)
+      if (json.route.all_stops_done && json.route.status !== 'completed') {
+        setShowClosingModal(true)
+      }
     } catch (err) {
       setErrorMsg(err.message)
     } finally {
@@ -354,17 +360,22 @@ export default function SoloRouteView({ onGoToHistory }) {
     }
   }
 
-  const handleFinishAndSave = async () => {
+  const handleFinishAndSave = async ({ revenue = 0, cost = 0 } = {}) => {
     if (!activeRoute) return
     setFinishing(true)
     try {
       const { ok, json, error } = await fetchSafe(`/solo-routes/${activeRoute.id}/finish`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: finishNameInput.trim() || activeRoute.name }),
+        body: JSON.stringify({
+          name: finishNameInput.trim() || activeRoute.name,
+          revenue_value: revenue,
+          cost_value: cost,
+        }),
       })
       if (!ok) throw new Error(json?.detail || error || 'Erro ao finalizar rota')
       setActiveRoute(json.route)
+      setShowClosingModal(false)
       if (onGoToHistory) {
         onGoToHistory()
       }
@@ -969,7 +980,7 @@ export default function SoloRouteView({ onGoToHistory }) {
           {activeRoute.status === 'active' && (
             <button
               type="button"
-              onClick={handleFinishAndSave}
+              onClick={() => setShowClosingModal(true)}
               className="text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
             >
               Finalizar e salvar no Histórico
@@ -1090,6 +1101,21 @@ export default function SoloRouteView({ onGoToHistory }) {
           </div>
         )}
       </div>
+
+      {/* Modal de Fechamento Financeiro (Valor Recebido + Custo) */}
+      <RouteClosingModal
+        open={showClosingModal}
+        title="Finalizar Rota Rápida"
+        subtitle={`"${finishNameInput.trim() || activeRoute?.name || 'Rota Rápida'}" — informe os valores antes de salvar:`}
+        summary={{
+          total: activeRoute?.total_stops || 0,
+          delivered: activeRoute?.delivered_count || 0,
+          failed: activeRoute?.failed_count || 0,
+        }}
+        saving={finishing}
+        onCancel={() => setShowClosingModal(false)}
+        onConfirm={handleFinishAndSave}
+      />
 
       {/* Modal de Motivo de Insucesso */}
       {failureModalStop && (

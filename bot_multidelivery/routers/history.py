@@ -47,18 +47,39 @@ async def list_history_sessions(limit: int = 100):
         failure_stats = {}
         total_failed = 0
         total_delivered = 0
+        subroutes_payload = []
 
-        for route in (s.routes or []):
+        for idx, route in enumerate(s.routes or []):
+            r_delivered = 0
+            r_failed = 0
+            r_total = len(route.optimized_order or [])
             for point in (route.optimized_order or []):
                 if point.status == "failed":
                     total_failed += 1
+                    r_failed += 1
                     reason = point.failure_reason or "Não especificado"
                     failure_stats[reason] = failure_stats.get(reason, 0) + 1
                 elif point.status == "delivered":
                     total_delivered += 1
+                    r_delivered += 1
+
+            subroutes_payload.append({
+                "index": idx + 1,
+                "label": f"Rota {idx + 1}",
+                "route_id": route.id,
+                "color": route.color or "#6366f1",
+                "total": r_total,
+                "delivered": r_delivered,
+                "failed": r_failed,
+                "is_completed": (r_total > 0 and (r_delivered + r_failed) >= r_total) or str(route.status) == "completed",
+                "assigned_to": route.assigned_to_name or "Admin",
+            })
 
         created_iso = s.created_at.isoformat() if s.created_at else None
         completed_iso = s.finalized_at.isoformat() if s.finalized_at else None
+        rev_val = float(getattr(s, "route_value", 0.0) or 0.0)
+        cost_val = float(getattr(s, "cost_value", 0.0) or 0.0)
+        has_fin = (rev_val > 0.0 or cost_val > 0.0)
 
         result.append({
             "id": s.session_id,
@@ -68,6 +89,13 @@ async def list_history_sessions(limit: int = 100):
             "completed_at": completed_iso,
             "addresses_count": s.total_packages,
             "deliverers_count": s.num_deliverers or len(s.routes or []),
+            "subroutes": subroutes_payload,
+            "financial": {
+                "revenue": rev_val,
+                "cost": cost_val,
+                "profit": round(rev_val - cost_val, 2),
+                "has_data": has_fin,
+            },
             "statistics": {
                 "step": s.current_step,
                 "is_finalized": is_completed,
@@ -92,6 +120,9 @@ async def list_history_sessions(limit: int = 100):
         is_completed = r.get("status") == "completed"
         created_iso = r.get("created_at")
         completed_iso = r.get("completed_at")
+        rev_val = float(r.get("revenue_value") or 0.0)
+        cost_val = float(r.get("cost_value") or 0.0)
+        has_fin = (r.get("revenue_value") is not None or r.get("cost_value") is not None) and (rev_val > 0.0 or cost_val > 0.0)
 
         result.append({
             "id": r["id"],
@@ -108,6 +139,12 @@ async def list_history_sessions(limit: int = 100):
             "start_address": r.get("start_address"),
             "end_address": r.get("end_address"),
             "stops": stops,
+            "financial": {
+                "revenue": rev_val,
+                "cost": cost_val,
+                "profit": round(rev_val - cost_val, 2),
+                "has_data": has_fin,
+            },
             "statistics": {
                 "step": "completed" if is_completed else "delivering",
                 "is_finalized": is_completed,

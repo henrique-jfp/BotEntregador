@@ -73,6 +73,8 @@ class SoloRouteDB(Base):
     total_stops = Column(Integer, default=0)
     delivered_count = Column(Integer, default=0)
     failed_count = Column(Integer, default=0)
+    revenue_value = Column(Float, nullable=True)  # Valor recebido na rota (R$)
+    cost_value = Column(Float, nullable=True)     # Custo da rota (R$)
     created_at = Column(DateTime, default=datetime.now, index=True)
     started_at = Column(DateTime, nullable=True)
     completed_at = Column(DateTime, nullable=True)
@@ -93,6 +95,8 @@ class SessionDB(Base):
     is_finalized = Column(Boolean, default=False)
     finalized_at = Column(DateTime, nullable=True)
     current_step = Column(String(50), default='idle')
+    revenue_value = Column(Float, nullable=True)  # Valor recebido na sessão (R$)
+    cost_value = Column(Float, nullable=True)     # Custo da sessão (R$)
     
     # JSON fields para dados complexos
     romaneios_data = Column(JSON, nullable=True)
@@ -289,12 +293,16 @@ class DatabaseManager:
             # Colunas de contato e acesso PWA dos entregadores
             "ALTER TABLE deliverers ADD COLUMN IF NOT EXISTS whatsapp_phone VARCHAR(20);",
             "ALTER TABLE deliverers ADD COLUMN IF NOT EXISTS pin_hash VARCHAR(200);",
-            # Colunas de cronômetro real em solo_routes
+            # Colunas de cronômetro real e financeiro em solo_routes
             "ALTER TABLE solo_routes ADD COLUMN IF NOT EXISTS started_at TIMESTAMP;",
             "ALTER TABLE solo_routes ADD COLUMN IF NOT EXISTS actual_duration_min DOUBLE PRECISION;",
+            "ALTER TABLE solo_routes ADD COLUMN IF NOT EXISTS revenue_value DOUBLE PRECISION;",
+            "ALTER TABLE solo_routes ADD COLUMN IF NOT EXISTS cost_value DOUBLE PRECISION;",
             # Colunas para Sessions
             "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS current_step VARCHAR(50) DEFAULT 'idle';",
             "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS romaneios_data JSON;",
+            "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS revenue_value DOUBLE PRECISION;",
+            "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS cost_value DOUBLE PRECISION;",
             
             # Colunas para Packages
             "ALTER TABLE packages ADD COLUMN IF NOT EXISTS failure_reason VARCHAR(100);",

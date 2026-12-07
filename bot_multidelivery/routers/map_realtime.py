@@ -82,40 +82,47 @@ async def get_map_realtime(session_id: str):
             raise HTTPException(status_code=404, detail="Sessão não encontrada")
         
         if not session.routes:
-            # Se não houver rotas, mostrar pontos dos romaneios (pré-separação)
-            # Tentativa leve de geocoding para permitir mapa antes da separação
+            # Se não houver rotas, mostrar TODOS os pontos dos romaneios (pré-separação)
             all_points = []
             geocoded_count = 0
-            geocode_limit = 10
-            pending_geocode = 0
+            geocode_limit = 60
+            missing_coords_count = 0
             for romaneio in session.romaneios:
-                for point in romaneio.points:
-                    if (not getattr(point, 'lat', 0)) or (not getattr(point, 'lng', 0)):
-                        pending_geocode += 1
+                for idx, point in enumerate(romaneio.points):
+                    lat_val = getattr(point, 'lat', 0) or 0
+                    lng_val = getattr(point, 'lng', 0) or 0
+                    if (not lat_val) or (not lng_val):
                         if geocoded_count < geocode_limit:
                             try:
                                 lat, lng = geocoding_service.geocode(point.address)
-                                point.lat = float(lat)
-                                point.lng = float(lng)
-                                geocoded_count += 1
+                                if lat and lng:
+                                    point.lat = float(lat)
+                                    point.lng = float(lng)
+                                    lat_val = point.lat
+                                    lng_val = point.lng
+                                    geocoded_count += 1
                             except Exception:
                                 pass
 
-                    if hasattr(point, 'lat') and hasattr(point, 'lng') and point.lat and point.lng:
-                        all_points.append({
-                            "id": getattr(point, "package_id", f"tmp_{point.lat}_{point.lng}"),
-                            "address": point.address,
-                            "lat": point.lat,
-                            "lng": point.lng,
-                            "bairro": getattr(point, 'bairro', ''),
-                            "cep": getattr(point, 'cep', ''),
-                            "color": "#9ca3af", # Cinza (pendente)
-                            "route_color": "#e5e7eb",
-                            "route_id": "unassigned",
-                            "deliverer": "Aguardando Separação",
-                            "sequence": 0,
-                            "status": "pending"
-                        })
+                    has_coords = bool(lat_val and lng_val)
+                    if not has_coords:
+                        missing_coords_count += 1
+
+                    all_points.append({
+                        "id": getattr(point, "package_id", None) or f"pkg_{romaneio.id}_{idx}",
+                        "package_id": getattr(point, "package_id", None) or f"pkg_{romaneio.id}_{idx}",
+                        "address": point.address,
+                        "lat": float(lat_val) if has_coords else None,
+                        "lng": float(lng_val) if has_coords else None,
+                        "bairro": getattr(point, 'bairro', '') or '',
+                        "cep": getattr(point, 'cep', '') or '',
+                        "color": "#9ca3af", # Cinza (pendente)
+                        "route_color": "#e5e7eb",
+                        "route_id": "unassigned",
+                        "deliverer": "Aguardando Separação",
+                        "sequence": idx + 1,
+                        "status": "pending"
+                    })
 
             if geocoded_count > 0:
                 session_manager.save_session(session)
@@ -128,7 +135,7 @@ async def get_map_realtime(session_id: str):
                     "total_points": 0,
                     "points": [],
                     "routes_summary": [],
-                    "message": "Nenhuma rota iniciada e nenhum ponto com coordenadas. Clique em 'Otimizar rotas' para geocodificar ou recarregue para tentar novamente."
+                    "message": "Nenhum pacote encontrado no romaneio desta sessão."
                 }
             
             return {
@@ -136,6 +143,7 @@ async def get_map_realtime(session_id: str):
                 "session_id": session_id,
                 "total_routes": 0,
                 "total_points": len(all_points),
+                "missing_coords": missing_coords_count,
                 "points": all_points,
                 "routes_summary": [],
                 "message": "Visualização pré-separação" + (f" • Geocodificados agora: {geocoded_count}" if geocoded_count else "")
@@ -155,9 +163,12 @@ async def get_map_realtime(session_id: str):
                 
                 map_points.append({
                     "id": point.package_id,
+                    "package_id": point.package_id,
                     "address": point.address,
                     "lat": point.lat,
                     "lng": point.lng,
+                    "bairro": getattr(point, 'bairro', '') or '',
+                    "cep": getattr(point, 'cep', '') or '',
                     "color": point_color,
                     "route_color": route.color,
                     "route_id": route.id,

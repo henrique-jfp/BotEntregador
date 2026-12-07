@@ -153,7 +153,8 @@ class DailySession:
     is_finalized: bool = False
     finalized_at: Optional[datetime] = None
     current_step: str = 'idle'  # idle, importing, imported, optimizing, optimized, assigning, assigned, separating, completed
-    route_value: float = 0.0  # Valor total da rota
+    route_value: float = 0.0  # Valor recebido na rota/sessão (R$)
+    cost_value: float = 0.0   # Custo total da rota/sessão (R$)
     num_deliverers: int = 0  # Número de entregadores pra otimização
     
     @property
@@ -372,13 +373,32 @@ class SessionManager:
             session.routes = completed_routes + routes
             self._auto_save(session)
     
-    def finalize_session(self, session_id: Optional[str] = None):
-        """Fecha sessão"""
+    def finalize_session(
+        self,
+        session_id: Optional[str] = None,
+        revenue: Optional[float] = None,
+        cost: Optional[float] = None,
+    ):
+        """Fecha sessão e grava resumo financeiro opcional (recebido e custo)"""
         session = self.get_session(session_id) if session_id else self.get_current_session()
         if session:
+            if revenue is not None:
+                session.route_value = float(revenue)
+            if cost is not None:
+                session.cost_value = float(cost)
             session.is_finalized = True
             session.finalized_at = datetime.now()
+            session.current_step = 'completed'
             self._auto_save(session)
+
+    def rename_session(self, session_name: str, session_id: Optional[str] = None) -> Optional[DailySession]:
+        """Define um nome personalizado para a sessão/rota (ex: 'Rota Shopee')"""
+        session = self.get_session(session_id) if session_id else self.get_current_session()
+        if session and session_name and session_name.strip():
+            session.session_name = session_name.strip()
+            self._auto_save(session)
+            return session
+        return session
     
     def assign_route(self, route_id: str, deliverer_id: int, session_id: Optional[str] = None) -> bool:
         """Atribui rota a entregador"""

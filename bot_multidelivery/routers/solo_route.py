@@ -191,6 +191,8 @@ class UpdateSoloStopInput(BaseModel):
 
 class FinishSoloRouteInput(BaseModel):
     name: Optional[str] = None
+    revenue_value: Optional[float] = None
+    cost_value: Optional[float] = None
 
 
 @router.post("/optimize")
@@ -268,7 +270,12 @@ async def start_route(route_id: str):
 
 @router.post("/{route_id}/finish")
 async def finish_route(route_id: str, data: Optional[FinishSoloRouteInput] = None):
-    route = finish_solo_route(route_id, name=data.name if data else None)
+    route = finish_solo_route(
+        route_id,
+        name=data.name if data else None,
+        revenue_value=data.revenue_value if data else None,
+        cost_value=data.cost_value if data else None,
+    )
     if not route:
         raise HTTPException(status_code=404, detail="Rota não encontrada")
     return {"status": "success", "route": route}

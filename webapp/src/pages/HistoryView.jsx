@@ -263,9 +263,14 @@ export default function HistoryView() {
                       )}
                     </div>
 
-                    {/* Nome da rota */}
+                    {/* Nome da rota (+ subrotas agrupadas quando for Roteirizador) */}
                     <h3 className="font-black text-base text-gray-900 dark:text-white truncate">
                       {item.session_name}
+                      {!isRapida && item.subroutes?.length > 0 && (
+                        <span className="font-semibold text-xs text-purple-600 dark:text-purple-400 ml-1.5">
+                          : {item.subroutes.map((sr) => sr.label).join(', ')}
+                        </span>
+                      )}
                     </h3>
 
                     {/* Métricas compactas */}
@@ -290,10 +295,29 @@ export default function HistoryView() {
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 text-gray-500 dark:text-gray-400">
-                          <Users size={13} /> {item.deliverers_count || 0} entregador(es)
+                          <Users size={13} /> {item.subroutes?.length || item.deliverers_count || 0} subrota(s)
                         </span>
                       )}
                     </div>
+
+                    {/* Resumo financeiro (quando informado no fechamento) */}
+                    {item.financial?.has_data && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] font-bold">
+                        <span className="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300">
+                          Recebido: R$ {Number(item.financial.revenue || 0).toFixed(2).replace('.', ',')}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-lg bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300">
+                          Custo: R$ {Number(item.financial.cost || 0).toFixed(2).replace('.', ',')}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded-lg ${
+                          (item.financial.profit || 0) >= 0
+                            ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300'
+                            : 'bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300'
+                        }`}>
+                          Líquido: R$ {Number(item.financial.profit || 0).toFixed(2).replace('.', ',')}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   {/* Ações */}
@@ -358,6 +382,39 @@ export default function HistoryView() {
                       </>
                     ) : (
                       <div className="space-y-2">
+                        {item.subroutes?.length > 0 && (
+                          <div className="space-y-1.5">
+                            <p className="font-bold text-gray-500 dark:text-gray-400 uppercase text-[10px]">
+                              Subrotas desta rota ({item.subroutes.length})
+                            </p>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              {item.subroutes.map((sr) => (
+                                <div
+                                  key={sr.route_id}
+                                  className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-gray-50 dark:bg-gray-800/70 border border-gray-100 dark:border-gray-700"
+                                >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span
+                                      className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+                                      style={{ backgroundColor: sr.color }}
+                                    />
+                                    <span className="font-bold text-gray-800 dark:text-gray-200 truncate">
+                                      {sr.label}
+                                    </span>
+                                    <span className="text-[10px] text-gray-400 truncate">
+                                      ({sr.assigned_to})
+                                    </span>
+                                  </div>
+                                  <span className="font-bold text-[11px] flex-shrink-0">
+                                    <span className="text-emerald-600">✓{sr.delivered}</span>
+                                    {sr.failed > 0 && <span className="text-rose-500 ml-1">✕{sr.failed}</span>}
+                                    <span className="text-gray-400 ml-1">/{sr.total}</span>
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                         {Object.keys(failureReasons).length > 0 && (
                           <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 space-y-1">
                             <p className="font-bold text-rose-700 dark:text-rose-300">Motivos de insucesso:</p>

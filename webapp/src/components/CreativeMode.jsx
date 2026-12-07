@@ -73,15 +73,28 @@ function normalizeStreet(street) {
     return s || 'RUA DESCONHECIDA';
 }
 
-function MapUpdater({ center, zoom, bounds }) {
+function MapUpdater({ center, zoom, bounds, visible }) {
   const map = useMap();
   useEffect(() => {
-    if (bounds && bounds.isValid()) {
-      map.fitBounds(bounds, { padding: [40, 40], maxZoom: 16 });
-    } else if (center) {
-      map.setView(center, zoom);
-    }
-  }, [center, zoom, bounds, map]);
+    const sync = () => {
+      try {
+        map.invalidateSize({ animate: false });
+        if (bounds && bounds.isValid()) {
+          map.fitBounds(bounds, { padding: [40, 40], maxZoom: 16 });
+        } else if (center) {
+          map.setView(center, zoom);
+        }
+      } catch (e) {
+        // ignora se desmontou
+      }
+    };
+    const t1 = setTimeout(sync, 80);
+    const t2 = setTimeout(sync, 350);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [center, zoom, bounds, visible, map]);
   return null;
 }
 
@@ -686,8 +699,8 @@ export default function CreativeMode({ sessionId, sessionBase, onSaved, initialB
       </div>
 
       {/* RIGHT PANEL - MAP */}
-      <div className={`w-full md:w-2/3 bg-gray-100 dark:bg-gray-900 rounded-xl overflow-hidden relative shadow-inner border border-gray-200 dark:border-gray-700 h-full ${mobileView === 'list' ? 'hidden md:block' : 'block'}`}>
-        <MapContainer center={mapCenter} zoom={13} style={{ height: '100%', width: '100%', zIndex: 10 }}>
+      <div className={`w-full md:w-2/3 bg-gray-100 dark:bg-gray-900 rounded-xl overflow-hidden relative shadow-inner border border-gray-200 dark:border-gray-700 h-[75vh] md:h-full min-h-[420px] ${mobileView === 'list' ? 'hidden md:block' : 'block'}`}>
+        <MapContainer center={mapCenter} zoom={13} style={{ height: '100%', minHeight: '420px', width: '100%', zIndex: 10 }}>
             <LayersControl position="topright">
                 <LayersControl.BaseLayer name="Mapa Suave" checked>
                     <TileLayer url={CARTO_VOYAGER_TILES} />
@@ -695,12 +708,12 @@ export default function CreativeMode({ sessionId, sessionBase, onSaved, initialB
                 <LayersControl.BaseLayer name="Satélite">
                     <TileLayer url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}" />
                 </LayersControl.BaseLayer>
-                <LayersControl.Overlay name="Sentido das Vias" checked>
-                    <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" opacity={0.3} />
+                <LayersControl.Overlay name="Sentido das Vias">
+                    <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" opacity={0.35} />
                 </LayersControl.Overlay>
             </LayersControl>
 
-            <MapUpdater center={mapCenter} zoom={13} bounds={mapBounds} />
+            <MapUpdater center={mapCenter} zoom={13} bounds={mapBounds} visible={mobileView === 'map'} />
 
             {packages.map(pkg => {
                 let groupKey = 'none';
