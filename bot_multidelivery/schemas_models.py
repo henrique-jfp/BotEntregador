@@ -5,8 +5,16 @@ from typing import Optional, List, Dict
 # ==================== AUTH & TEAM ====================
 class DelivererInput(BaseModel):
     name: str
-    telegram_id: int
+    telegram_id: Optional[int] = None
+    whatsapp_phone: Optional[str] = None
+    pin: Optional[str] = None
     is_partner: bool = False
+
+class DelivererUpdateInput(BaseModel):
+    name: Optional[str] = None
+    whatsapp_phone: Optional[str] = None
+    pin: Optional[str] = None
+    is_partner: Optional[bool] = None
 
 # ==================== SESSIONS ====================
 class StartSessionInput(BaseModel):

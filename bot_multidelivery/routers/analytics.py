@@ -4,41 +4,145 @@
 Transforma dados brutos de entregas em inteligência de negócio
 """
 import logging
+import math
+import unicodedata
 from fastapi import APIRouter, HTTPException
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Optional
 from collections import defaultdict
 from datetime import datetime, timedelta
 from sqlalchemy import text
-from bot_multidelivery.database import db_manager
+from bot_multidelivery.database import db_manager, SoloRouteDB
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/analytics", tags=["Analytics"])
 
+# 18 bairros oficiais do mapa Cérebro Geográfico (Zona Sul RJ) com centróides reais
+ZONA_SUL_CENTROIDS = {
+    "Glória": (-22.9210, -43.1760),
+    "Catete": (-22.9258, -43.1785),
+    "Flamengo": (-22.9335, -43.1765),
+    "Laranjeiras": (-22.9345, -43.1890),
+    "Cosme Velho": (-22.9410, -43.2000),
+    "Botafogo": (-22.9505, -43.1840),
+    "Urca": (-22.9510, -43.1650),
+    "Leme": (-22.9630, -43.1670),
+    "Copacabana": (-22.9710, -43.1850),
+    "Humaitá": (-22.9565, -43.1990),
+    "Lagoa": (-22.9680, -43.2080),
+    "Jardim Botânico": (-22.9660, -43.2240),
+    "Gávea": (-22.9770, -43.2320),
+    "Ipanema": (-22.9840, -43.2040),
+    "Leblon": (-22.9845, -43.2230),
+    "Vidigal": (-22.9930, -43.2360),
+    "Rocinha": (-22.9885, -43.2480),
+    "São Conrado": (-22.9995, -43.2640),
+}
 
-def get_neighborhood_from_coords(lat: float, lng: float) -> str:
+
+def _strip_accents(value: str) -> str:
+    return "".join(
+        ch for ch in unicodedata.normalize("NFD", value or "")
+        if unicodedata.category(ch) != "Mn"
+    ).lower().strip()
+
+
+_CANONICAL_BAIRROS = {_strip_accents(name): name for name in ZONA_SUL_CENTROIDS}
+
+
+def _match_canonical_bairro(text_value: Optional[str]) -> Optional[str]:
+    norm = _strip_accents(text_value or "")
+    if not norm:
+        return None
+    if norm in _CANONICAL_BAIRROS:
+        return _CANONICAL_BAIRROS[norm]
+    # Busca nome de bairro dentro do endereço (prioriza nomes mais longos primeiro)
+    for key in sorted(_CANONICAL_BAIRROS.keys(), key=len, reverse=True):
+        if key in norm:
+            return _CANONICAL_BAIRROS[key]
+    return None
+
+
+def get_neighborhood_from_coords(
+    lat: float,
+    lng: float,
+    address: Optional[str] = None,
+    explicit_bairro: Optional[str] = None,
+) -> str:
     """
-    Identifica bairro baseado em coordenadas.
-    TODO: Integrar com GeoJSON para precisão (atual: heurística simples)
+    Identifica o bairro exato com prioridade:
+    1) Campo bairro explícito (normalizado para os 18 bairros oficiais)
+    2) Nome do bairro presente no endereço
+    3) Centróide mais próximo entre os 18 bairros da Zona Sul RJ (raio máx ~3.5 km)
     """
-    # Heurística simplificada para Zona Sul do Rio
-    # Copacabana: lat -22.96 a -22.98, lng -43.17 a -43.19
-    # Ipanema: lat -22.98 a -23.00, lng -43.19 a -43.21
-    # Leblon: lat -22.98 a -23.01, lng -43.21 a -43.23
-    
-    if -22.98 <= lat <= -22.96 and -43.19 <= lng <= -43.17:
-        return "Copacabana"
-    elif -23.00 <= lat <= -22.98 and -43.21 <= lng <= -43.19:
-        return "Ipanema"
-    elif -23.01 <= lat <= -22.98 and -43.23 <= lng <= -43.21:
-        return "Leblon"
-    elif -22.95 <= lat <= -22.93 and -43.19 <= lng <= -43.17:
-        return "Botafogo"
-    elif -22.93 <= lat <= -22.91 and -43.21 <= lng <= -43.19:
-        return "Lagoa"
-    elif -23.03 <= lat <= -23.01 and -43.25 <= lng <= -43.23:
-        return "São Conrado"
-    else:
-        return "Zona Sul"
+    if explicit_bairro:
+        matched = _match_canonical_bairro(explicit_bairro)
+        if matched:
+            return matched
+        clean = explicit_bairro.strip()
+        if clean:
+            return clean
+
+    if address:
+        matched = _match_canonical_bairro(address)
+        if matched:
+            return matched
+
+    # Distância euclidiana aproximada em km para o centróide mais próximo
+    best_name = "Outros"
+    best_dist_km = 999.0
+    for name, (clat, clng) in ZONA_SUL_CENTROIDS.items():
+        dlat = (lat - clat) * 111.0
+        dlng = (lng - clng) * 111.0 * math.cos(math.radians(clat))
+        dist = math.hypot(dlat, dlng)
+        if dist < best_dist_km:
+            best_dist_km = dist
+            best_name = name
+
+    return best_name if best_dist_km <= 3.5 else "Outros"
+
+
+def _fetch_solo_deliveries_since(days: int) -> List[Dict[str, Any]]:
+    """
+    Extrai entregas/insucessos das Rotas Rápidas (solo_routes) no período,
+    para integrar nativamente ao Cérebro Geográfico e Heatmap.
+    """
+    if not db_manager.is_connected:
+        return []
+    cutoff = datetime.now() - timedelta(days=days)
+    items: List[Dict[str, Any]] = []
+    try:
+        with db_manager.get_session() as session:
+            rows = (
+                session.query(SoloRouteDB)
+                .filter(SoloRouteDB.created_at >= cutoff)
+                .all()
+            )
+            for r in rows:
+                vehicle_tag = "Bike" if r.vehicle == "bike" else "Carro"
+                deliverer_label = f"Rota Rápida ({vehicle_tag})"
+                for s in (r.stops or []):
+                    st = s.get("status")
+                    if st not in ("delivered", "failed"):
+                        continue
+                    lat = s.get("lat")
+                    lng = s.get("lng")
+                    if lat is None or lng is None:
+                        continue
+                    items.append(
+                        {
+                            "lat": float(lat),
+                            "lng": float(lng),
+                            "status": st,
+                            "address": s.get("address") or "",
+                            "bairro": (s.get("bairro") or "").strip(),
+                            "deliverer_name": deliverer_label,
+                            "failure_reason": s.get("failure_reason") or None,
+                            "created_at": r.created_at,
+                        }
+                    )
+    except Exception as e:
+        logger.warning(f"⚠️ Erro ao ler solo_routes para analytics: {e}")
+    return items
 
 
 @router.get("/neighborhood-stats")
@@ -74,6 +178,15 @@ async def get_neighborhood_stats(days: int = 7):
             neighborhood = get_neighborhood_from_coords(lat, lng)
             neighborhood_data[neighborhood]["total"] += 1
             if status == "delivered":
+                neighborhood_data[neighborhood]["success"] += 1
+
+        # Integrar entregas concluídas das Rotas Rápidas (Solo)
+        for item in _fetch_solo_deliveries_since(days):
+            neighborhood = get_neighborhood_from_coords(
+                item["lat"], item["lng"], address=item.get("address"), explicit_bairro=item.get("bairro")
+            )
+            neighborhood_data[neighborhood]["total"] += 1
+            if item["status"] == "delivered":
                 neighborhood_data[neighborhood]["success"] += 1
 
         neighborhoods = []
@@ -170,6 +283,29 @@ async def get_heatmap_data(days: int = 7):
             # Rastrear entregadores
             if deliverer_name:
                 neighborhood_data[neighborhood]['deliverers'][deliverer_name] += 1
+
+        # Integrar entregas concluídas das Rotas Rápidas (Solo) no Cérebro Geográfico / Heatmap
+        for item in _fetch_solo_deliveries_since(days):
+            lat, lng = item["lat"], item["lng"]
+            neighborhood = get_neighborhood_from_coords(
+                lat, lng, address=item.get("address"), explicit_bairro=item.get("bairro")
+            )
+            neighborhood_data[neighborhood]['total'] += 1
+            neighborhood_data[neighborhood]['coords'].append([lat, lng])
+            if item["status"] == "delivered":
+                neighborhood_data[neighborhood]['success'] += 1
+            else:
+                neighborhood_data[neighborhood]['failures'] += 1
+                reason = item["failure_reason"] or 'Não especificado'
+                failure_points.append({
+                    'lat': lat,
+                    'lng': lng,
+                    'intensity': 0.8,
+                    'reason': reason,
+                })
+                neighborhood_data[neighborhood]['failure_reasons'][reason] += 1
+            if item["deliverer_name"]:
+                neighborhood_data[neighborhood]['deliverers'][item["deliverer_name"]] += 1
         
         # ==== 3. CALCULAR ESTATÍSTICAS POR BAIRRO ====
         neighborhood_stats = []
@@ -245,11 +381,27 @@ async def get_neighborhood_detail(name: str, days: int = 7):
         with db_manager.get_session() as session:
             deliveries = session.execute(query, {"start_date": start_date}).fetchall()
         
-        # Filtrar por bairro
+        # Filtrar por bairro (packages + solo_routes)
+        target_norm = _strip_accents(name)
         neighborhood_deliveries = [
             d for d in deliveries 
-            if get_neighborhood_from_coords(d[0], d[1]) == name
+            if _strip_accents(get_neighborhood_from_coords(d[0], d[1])) == target_norm
         ]
+
+        for item in _fetch_solo_deliveries_since(days):
+            nb = get_neighborhood_from_coords(
+                item["lat"], item["lng"], address=item.get("address"), explicit_bairro=item.get("bairro")
+            )
+            if _strip_accents(nb) == target_norm:
+                neighborhood_deliveries.append((
+                    item["lat"],
+                    item["lng"],
+                    item["status"],
+                    item["deliverer_name"],
+                    item["created_at"],
+                    item["failure_reason"],
+                    item["created_at"],
+                ))
         
         if not neighborhood_deliveries:
             raise HTTPException(status_code=404, detail=f"Nenhuma entrega encontrada para {name}")

@@ -22,9 +22,9 @@ numpy==1.26.4  # Fix ABI do OpenCV (evita NumPy 2.x)
 opencv-python-headless==4.8.1.78  # Para processamento de imagens sem libGL
 pyzbar==0.1.9  # Decodificação de códigos de barras com ZBar
 
-# Telegram Bot (Multi-Entregador)
-python-telegram-bot==22.5
-# httpx será instalado automaticamente como dependência do python-telegram-bot
+# Web Push Notifications (PWA VAPID) e cliente HTTP assíncrono
+pywebpush>=2.0.0
+httpx>=0.27.0
 
 # WebSocket Dashboard (Real-time)
 aiohttp==3.9.1

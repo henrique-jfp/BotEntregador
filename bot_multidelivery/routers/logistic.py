@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 import os
 import logging
+import uuid
+from datetime import datetime
 from fastapi import APIRouter, HTTPException, BackgroundTasks, status, Query, Body
 from fastapi.responses import JSONResponse
 from typing import List, Dict, Optional
@@ -45,6 +47,7 @@ def build_route_preview(route: Route, idx: int) -> Dict:
                 "bairro": getattr(p, "bairro", ""),
                 "cep": getattr(p, "cep", ""),
             }
+
             for p in points
             if getattr(p, "lat", None) and getattr(p, "lng", None)
         ],
@@ -56,8 +59,8 @@ def build_route_preview(route: Route, idx: int) -> Dict:
 # FUNÇÃO AUXILIAR DE NOTIFICAÇÃO (BACKGROUND)
 # ============================================
 async def process_notifications(session_id: str, assignments: Dict[str, int]):
-    """Processa o envio de notificações em segundo plano para não travar a UI"""
-    from bot_multidelivery.services.telegram_notifier import notify_route_assigned
+    """Processa o envio de notificações Web Push (PWA) em segundo plano para não travar a UI"""
+    from bot_multidelivery.services.push_service import notify_route_assigned_push
     
     session = session_manager.get_session(session_id)
     if not session:
@@ -109,15 +112,12 @@ async def process_notifications(session_id: str, assignments: Dict[str, int]):
                 except Exception as e:
                     logger.warning(f"⚠️ Não foi possível obter rota exata OSRM para notificação: {e}")
 
-            await notify_route_assigned(
-                telegram_id=deliverer_id,
+            await notify_route_assigned_push(
+                deliverer_id=deliverer_id,
                 route_color=route.color,
                 total_packages=route.total_packages,
                 distance_km=exact_distance_km,
-                addresses=addresses,
-                webapp_url=None,
-                coordinates=coordinates,
-                duration_min=exact_duration_min
+                duration_min=exact_duration_min,
             )
         except Exception as e:
             logger.error(f"🚨 Erro ao notificar rota {route_id}: {e}", exc_info=True)
@@ -136,8 +136,20 @@ async def optimize_routes(data: OptimizeInput):
         raise HTTPException(status_code=400, detail="Nenhum romaneio importado na sessão.")
 
     all_points: List[DeliveryPoint] = []
+    completed_package_ids = {
+        point.package_id
+        for route in session.routes
+        if route.status == RouteStatus.COMPLETED
+        for point in route.optimized_order
+    }
     for rom in session.romaneios:
-        all_points.extend(rom.points)
+        all_points.extend(
+            point for point in rom.points
+            if point.package_id not in completed_package_ids
+        )
+
+    if not all_points:
+        raise HTTPException(status_code=400, detail="Não há pacotes novos para roteirizar nesta sessão.")
 
     divider = TerritoryDivider(session.base_lat, session.base_lng)
     clusters = divider.divide_into_clusters(all_points, k=data.num_deliverers)
@@ -148,7 +160,10 @@ async def optimize_routes(data: OptimizeInput):
         color = get_color_for_index(idx)
         
         # ID Único: prefixado com session_id para evitar conflitos no DB
-        route_id = f"{session.session_id}_ROTA_{cluster.id + 1}"
+        route_id = (
+            f"{session.session_id}_ROTA_{cluster.id + 1}_"
+            f"{uuid.uuid4().hex[:6]}"
+        )
         
         route = Route(
             id=route_id,
@@ -311,3 +326,47 @@ async def start_routes(session_id: str = Query(...)):
     session.current_step = "separating"
     session_manager.save_session(session)
     return {"status": "success"}
+
+
+@router.post("/{route_id}/start")
+async def start_route(route_id: str):
+    session = session_manager.get_active_session()
+    if not session:
+        raise HTTPException(status_code=404, detail="Sessão não encontrada")
+    route = next((item for item in session.routes if item.id == route_id), None)
+    if not route:
+        raise HTTPException(status_code=404, detail="Rota não encontrada")
+    if route.status == RouteStatus.COMPLETED:
+        raise HTTPException(status_code=409, detail="Rota já concluída")
+    route.status = RouteStatus.IN_TRANSIT
+    session.current_step = "separating"
+    session_manager.save_session(session)
+    return {"status": "started", "route_id": route_id}
+
+
+@router.post("/{route_id}/finish")
+async def finish_route(route_id: str):
+    session = session_manager.get_active_session()
+    if not session:
+        raise HTTPException(status_code=404, detail="Sessão não encontrada")
+    route = next((item for item in session.routes if item.id == route_id), None)
+    if not route:
+        raise HTTPException(status_code=404, detail="Rota não encontrada")
+    if route.pending_count:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Rota ainda possui {route.pending_count} pacote(s) sem baixa",
+        )
+    route.status = RouteStatus.COMPLETED
+    route.finished_at = datetime.now()
+    session.current_step = "routes_completed"
+    session_manager.save_session(session)
+    return {
+        "status": "completed",
+        "route_id": route_id,
+        "session_id": session.session_id,
+        "session_open": True,
+        "remaining_routes": sum(
+            1 for item in session.routes if item.status != RouteStatus.COMPLETED
+        ),
+    }

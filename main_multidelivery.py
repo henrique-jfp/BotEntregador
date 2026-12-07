@@ -41,7 +41,6 @@ def run_migrations():
 # Executa migrations primeiro
 run_migrations()
 
-from bot_multidelivery.bot import get_telegram_app, setup_webhook, run_bot
 from bot_multidelivery.services.web_scanner import scanner_app
 from fastapi import FastAPI, Request, HTTPException, APIRouter
 from fastapi.middleware.cors import CORSMiddleware
@@ -49,46 +48,24 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 import logging
+from bot_multidelivery.routers.auth import SESSION_COOKIE_NAME, parse_session
 
-# --- Gerenciamento de Vida do App (Bot + FastAPI) ---
+# --- Gerenciamento de Vida do App (FastAPI + PWA + Web Push) ---
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Controla inicialização e deslocamento do sistema"""
-    print("🚀 Iniciando BotEntregador V2...")
-    
-    # 1. Inicializa App do Telegram
-    bot_app = get_telegram_app()
-    if bot_app:
-        await bot_app.initialize()
-        await bot_app.start()
-        
-        # 2. Configura Webhook se habilitado
-        webhook_enabled = os.getenv('TELEGRAM_WEBHOOK_ENABLED', '0').lower() in ('1', 'true', 'yes')
-        if webhook_enabled:
-            await setup_webhook()
-        else:
-            # Se não for webhook, inicia polling em background
-            print("ℹ️ Modo Polling: Iniciando bot em thread separada...")
-            threading.Thread(target=run_bot, daemon=True).start()
-
-    yield # Servidor rodando...
-
-    # 3. Desligamento Limpo
+    """Controla inicialização e desligamento do sistema (100% PWA, sem Telegram)"""
+    print("🚀 Iniciando BotEntregador PWA (API, WebApp, WebSocket e Web Push)...")
+    yield
     print("🛑 Desligando sistema...")
-    if bot_app:
-        await bot_app.stop()
-        await bot_app.shutdown()
 
 # Reaplica lifespan ao app existente (definido em web_scanner.py)
 scanner_app.router.lifespan_context = lifespan
 
 # --- CORS GLOBAL PARA API E FRONTEND ---
 ALLOWED_ORIGINS = [
-    "https://maestrofin-production.up.railway.app",
-    "https://jackqueline-inversive-materially.ngrok-free.dev",
+    "https://entregas.henriquedejesus.dev",
     "http://localhost:5173",
     "http://localhost:8080",
-    "*"
 ]
 scanner_app.add_middleware(
     CORSMiddleware,
@@ -98,9 +75,51 @@ scanner_app.add_middleware(
     allow_headers=["*"],
 )
 
+@scanner_app.middleware("http")
+async def require_auth_session(request: Request, call_next):
+    path = request.url.path
+    public = (
+        path == "/api/ping"
+        or path in (
+            "/api/auth/login",
+            "/api/auth/deliverer-login",
+            "/api/auth/session",
+            "/api/auth/logout",
+            "/api/push/vapid-public-key",
+        )
+        or path.startswith("/api/deliverer/public-route/")
+        or (
+            path == "/api/deliverer/complete-stop"
+            and bool(request.query_params.get("token"))
+        )
+    )
+    if path.startswith("/api/") and not public:
+        sess = parse_session(request.cookies.get(SESSION_COOKIE_NAME))
+        if not sess:
+            return JSONResponse(status_code=401, content={"detail": "Autenticação necessária"})
+
+        if sess["role"] == "deliverer":
+            deliverer_allowed = (
+                path == "/api/auth/me"
+                or path in (
+                    "/api/deliverer/route",
+                    "/api/deliverer/complete-stop",
+                    "/api/deliverer/transfer-stop",
+                    "/api/deliverer/config",
+                    "/api/push/subscribe",
+                    "/api/push/unsubscribe",
+                    "/api/push/test",
+                )
+                or (path.startswith("/api/routes/") and (path.endswith("/start") or path.endswith("/finish")))
+            )
+            if not deliverer_allowed:
+                return JSONResponse(status_code=403, content={"detail": "Acesso restrito a administradores"})
+
+    return await call_next(request)
+
 # Injeta Health Check e Routers Modulares
 from bot_multidelivery.health import router as health_router
-from bot_multidelivery.routers import admin, auth, session, logistic, romaneio, separation, deliverer, neighborhoods, analytics, history, webhook, map_realtime
+from bot_multidelivery.routers import admin, auth, session, logistic, romaneio, separation, deliverer, neighborhoods, analytics, history, map_realtime, push, solo_route
 
 scanner_app.include_router(health_router)
 
@@ -108,7 +127,7 @@ api_router = APIRouter(prefix="/api")
 
 @api_router.get("/ping")
 async def ping():
-    return {"status": "online", "version": "SISTEMA ATUALIZADO V2", "timestamp": time.time()}
+    return {"status": "online", "version": "PWA v3.0", "timestamp": time.time()}
 
 api_router.include_router(admin.router)
 api_router.include_router(auth.router)
@@ -120,8 +139,9 @@ api_router.include_router(deliverer.router)
 api_router.include_router(neighborhoods.router)
 api_router.include_router(analytics.router)
 api_router.include_router(history.router)
-api_router.include_router(webhook.router)
 api_router.include_router(map_realtime.router)
+api_router.include_router(push.router)
+api_router.include_router(solo_route.router)
 
 scanner_app.include_router(api_router)
 print("✅ Routers Modulares incluídos com sucesso.")

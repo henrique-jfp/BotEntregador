@@ -307,6 +307,23 @@ export default function SeparationMode() {
             scanned_packages: data.progress.scanned,
             progress: data.progress.percentage
           }));
+          if (data.completed) {
+            setRoutes([]);
+            setSeparationSession({
+              id: data.session_id || separationSession?.id,
+              total_packages: 0,
+              scanned_packages: 0,
+              progress: 0,
+              completed: true,
+            });
+            setLastScanned({
+              address: 'Separação concluída',
+              route_color: '#16a34a',
+              deliverer: 'Todos os pacotes foram bipados',
+              sequence: '-',
+              total_in_route: '-',
+            });
+          }
         }
         playBeep('success');
       }
@@ -347,7 +364,7 @@ export default function SeparationMode() {
   const handleStartRoute = async (routeId) => {
     if (!confirm("Confirmar saída do entregador para rota?")) return;
     try {
-      const res = await fetchSafe(`/route/${routeId}/start`, { method: 'POST' });
+      const res = await fetchSafe(`/routes/${routeId}/start`, { method: 'POST' });
       if (res.ok) {
         fetchRoutes();
         alert("Rota iniciada!");
@@ -357,10 +374,40 @@ export default function SeparationMode() {
     }
   };
 
+  const handleSkipSeparation = async () => {
+    if (!confirm('Pular a separação desta carga? A etapa será marcada como concluída e poderá ser iniciada novamente depois.')) return;
+    setLoading(true);
+    setError('');
+    try {
+      const res = await fetchSafe('/separation/skip', { method: 'POST' });
+      if (!res.ok) throw new Error(res.error || 'Não foi possível pular a separação');
+      setSeparationSession(prev => ({
+        ...prev,
+        scanned_packages: 0,
+        total_packages: 0,
+        progress: 0,
+        completed: true,
+        skipped: true,
+      }));
+      setLastScanned({
+        address: 'Separação pulada',
+        route_color: '#2563eb',
+        deliverer: 'Pronto para a operação',
+        sequence: '-',
+        total_in_route: '-',
+      });
+      setBarcodeInput('');
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleFinishRoute = async (routeId) => {
     if (!confirm("Confirmar que a rota foi concluída?")) return;
     try {
-      const res = await fetchSafe(`/route/${routeId}/finish`, { method: 'POST' });
+      const res = await fetchSafe(`/routes/${routeId}/finish`, { method: 'POST' });
       if (res.ok) {
         fetchRoutes();
         alert("Rota finalizada!");
@@ -427,6 +474,18 @@ export default function SeparationMode() {
               <div className="flex-1 max-w-[80px] h-1.5 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
                 <div className="h-full bg-primary-500 transition-all" style={{ width: `${separationSession?.progress || 0}%` }} />
               </div>
+              <button
+                onClick={separationSession?.completed ? startSeparationSession : handleSkipSeparation}
+                disabled={loading}
+                className={`ml-2 px-2.5 py-1.5 rounded-lg text-[11px] font-bold disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${
+                  separationSession?.completed
+                    ? 'text-blue-700 bg-blue-100 hover:bg-blue-200'
+                    : 'text-amber-700 bg-amber-100 hover:bg-amber-200'
+                }`}
+                title={separationSession?.completed ? 'Iniciar uma nova separação' : 'Marcar a separação como concluída sem bipar os pacotes'}
+              >
+                {separationSession?.completed ? 'Nova separação' : 'Pular separação'}
+              </button>
             </div>
           </div>
 

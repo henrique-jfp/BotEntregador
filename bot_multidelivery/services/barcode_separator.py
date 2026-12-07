@@ -27,6 +27,13 @@ class BarcodeSeparator:
         self.assignments: Dict[str, PackageAssignment] = {}  # package_id -> assignment
         self.scanned = set()  # IDs já escaneados
         self.session_id: Optional[str] = None
+
+    def clear(self):
+        """Limpa somente o estado temporário da separação física."""
+        self.active = False
+        self.assignments.clear()
+        self.scanned.clear()
+        self.session_id = None
     
     def start_separation_mode(self, session) -> str:
         """
@@ -51,6 +58,8 @@ class BarcodeSeparator:
         
         # Mapeia todos os pacotes das rotas
         for route in session.routes:
+            if route.status == "completed":
+                continue
             if not route.assigned_to_name:
                 continue  # Pula rotas não atribuídas
             

@@ -4,6 +4,7 @@
  */
 import React, { useEffect, useState } from 'react';
 import { MapContainer, TileLayer, Marker, useMapEvents } from 'react-leaflet';
+import { CARTO_LIGHT_TILES } from '../lib/mapTiles';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 
@@ -76,8 +77,8 @@ export default function BaseLocationSelector({
         scrollWheelZoom={true}
       >
         <TileLayer
-          url="https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png"
-          attribution='© OpenStreetMap'
+          url={CARTO_LIGHT_TILES}
+          attribution='© OpenStreetMap © CARTO'
         />
         
         {/* Captura cliques */}

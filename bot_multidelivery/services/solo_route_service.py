@@ -1,0 +1,542 @@
+# -*- coding: utf-8 -*-
+"""
+⚡ SOLO ROUTE SERVICE (Modo Zeo / Circuit)
+Otimização de rota individual por veículo (bicicleta ou carro),
+com endereço inicial fixo, paradas otimizadas e destino final opcional.
+Totalmente independente dos roteirizadores multi-entregador.
+"""
+import asyncio
+import json
+import logging
+import math
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+from bot_multidelivery.database import SoloRouteDB, db_manager
+from bot_multidelivery.services.geocoding_service import geocoding_service
+from bot_multidelivery.services.osrm_service import OSRMClient
+
+logger = logging.getLogger(__name__)
+
+try:
+    from ortools.constraint_solver import pywrapcp, routing_enums_pb2
+    HAS_ORTOOLS = True
+except ImportError:
+    HAS_ORTOOLS = False
+
+FALLBACK_FILE = Path("data/solo_routes.json")
+
+# Clientes OSRM dedicados por tipo de veículo
+_OSRM_CAR = OSRMClient(
+    base_url="https://router.project-osrm.org",
+    profile="driving",
+    cache_path="data/osrm_cache_solo_car.json",
+    timeout=15.0,
+    max_points=50,
+)
+
+_OSRM_BIKE = OSRMClient(
+    base_url="https://routing.openstreetmap.de/routed-bike",
+    profile="bike",
+    cache_path="data/osrm_cache_solo_bike.json",
+    timeout=15.0,
+    max_points=50,
+)
+
+
+def _get_osrm_client(vehicle: str) -> OSRMClient:
+    return _OSRM_BIKE if vehicle == "bike" else _OSRM_CAR
+
+
+def _haversine_km(p1: Tuple[float, float], p2: Tuple[float, float]) -> float:
+    lat1, lon1 = math.radians(p1[0]), math.radians(p1[1])
+    lat2, lon2 = math.radians(p2[0]), math.radians(p2[1])
+    dlat = lat2 - lat1
+    dlon = lon2 - lon1
+    a = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
+    return 6371.0 * 2 * math.asin(math.sqrt(a))
+
+
+def _solve_tsp_order(
+    cost_matrix: List[List[int]],
+    start_idx: int,
+    end_idx: Optional[int],
+) -> List[int]:
+    """
+    Resolve TSP com início fixo e fim fixo (ou aberto quando end_idx is None).
+    Retorna a sequência ordenada de índices (excluindo dummy se houver).
+    """
+    n = len(cost_matrix)
+    if n <= 2:
+        if end_idx is not None and end_idx != start_idx:
+            return [start_idx, end_idx]
+        return list(range(n))
+
+    # Se fim for aberto (sem destino fixo), criamos um nó dummy com custo 0 saindo de qualquer parada
+    use_dummy_end = end_idx is None
+    if use_dummy_end:
+        size = n + 1
+        dummy = n
+        mat = [row + [0] for row in cost_matrix]
+        mat.append([0] * size)
+        starts = [start_idx]
+        ends = [dummy]
+    else:
+        size = n
+        mat = cost_matrix
+        starts = [start_idx]
+        ends = [end_idx]
+
+    if HAS_ORTOOLS:
+        try:
+            manager = pywrapcp.RoutingIndexManager(size, 1, starts, ends)
+            routing = pywrapcp.RoutingModel(manager)
+
+            def cost_cb(from_index, to_index):
+                f = manager.IndexToNode(from_index)
+                t = manager.IndexToNode(to_index)
+                return mat[f][t]
+
+            cb_idx = routing.RegisterTransitCallback(cost_cb)
+            routing.SetArcCostEvaluatorOfAllVehicles(cb_idx)
+
+            search_params = pywrapcp.DefaultRoutingSearchParameters()
+            search_params.first_solution_strategy = routing_enums_pb2.FirstSolutionStrategy.PATH_CHEAPEST_ARC
+            search_params.local_search_metaheuristic = routing_enums_pb2.LocalSearchMetaheuristic.GUIDED_LOCAL_SEARCH
+            search_params.time_limit.seconds = 3
+
+            solution = routing.SolveWithParameters(search_params)
+            if solution:
+                order = []
+                idx = routing.Start(0)
+                while not routing.IsEnd(idx):
+                    node = manager.IndexToNode(idx)
+                    if not use_dummy_end or node != n:
+                        order.append(node)
+                    idx = solution.Value(routing.NextVar(idx))
+                end_node = manager.IndexToNode(idx)
+                if not use_dummy_end and end_node not in order:
+                    order.append(end_node)
+                return order
+        except Exception as e:
+            logger.warning(f"⚠️ OR-Tools falhou no solo_route, usando fallback guloso+2opt: {e}")
+
+    # Fallback Nearest Neighbor + 2-opt caso OR-Tools não encontre
+    middle = [i for i in range(n) if i != start_idx and i != end_idx]
+    order = [start_idx]
+    curr = start_idx
+    remaining = set(middle)
+    while remaining:
+        nxt = min(remaining, key=lambda j: cost_matrix[curr][j])
+        order.append(nxt)
+        remaining.remove(nxt)
+        curr = nxt
+    if end_idx is not None and end_idx != start_idx:
+        order.append(end_idx)
+    return order
+
+
+async def _geocode_one(address: str, lat: Optional[float] = None, lng: Optional[float] = None) -> Dict:
+    """Geocodifica um endereço (ou reutiliza lat/lng caso venha do GPS)."""
+    if lat is not None and lng is not None:
+        return {"address": address or f"{lat:.5f}, {lng:.5f}", "lat": float(lat), "lng": float(lng)}
+
+    coords = await asyncio.to_thread(geocoding_service.geocode, address)
+    if not coords or coords[0] is None or coords[1] is None:
+        raise ValueError(f"Não foi possível localizar o endereço: '{address}'")
+    return {"address": address.strip(), "lat": float(coords[0]), "lng": float(coords[1])}
+
+
+async def create_optimized_solo_route(
+    name: Optional[str],
+    vehicle: str,
+    start_address: str,
+    stops_addresses: List,
+    end_address: Optional[str] = None,
+    return_to_start: bool = False,
+    start_lat: Optional[float] = None,
+    start_lng: Optional[float] = None,
+    end_lat: Optional[float] = None,
+    end_lng: Optional[float] = None,
+) -> Dict:
+    """
+    Geocodifica (ou reutiliza lat/lng do autocomplete), calcula matriz OSRM (bike ou carro),
+    otimiza com OR-Tools e salva a rota solo no banco de dados.
+    """
+    vehicle_clean = "bike" if (vehicle or "").lower() in ("bike", "bicycle", "bicicleta", "cycling") else "car"
+    clean_stops = []
+    for item in stops_addresses or []:
+        if isinstance(item, dict):
+            addr = (item.get("address") or "").strip()
+            if addr:
+                clean_stops.append({
+                    "address": addr,
+                    "lat": item.get("lat"),
+                    "lng": item.get("lng"),
+                    "bairro": item.get("bairro") or "",
+                    "cep": item.get("cep") or "",
+                })
+        elif isinstance(item, str) and item.strip():
+            clean_stops.append({"address": item.strip(), "lat": None, "lng": None, "bairro": "", "cep": ""})
+
+    if not clean_stops:
+        raise ValueError("Adicione pelo menos 1 endereço de entrega.")
+
+    # 1. Geocodificar início, paradas e fim (se informado)
+    start_pt = await _geocode_one(start_address, start_lat, start_lng)
+
+    geocoded_stops = []
+    failed_addresses = []
+    for item in clean_stops:
+        try:
+            pt = await _geocode_one(item["address"], item.get("lat"), item.get("lng"))
+            pt["bairro"] = item.get("bairro") or ""
+            pt["cep"] = item.get("cep") or ""
+            geocoded_stops.append(pt)
+        except Exception:
+            failed_addresses.append(item["address"])
+
+    if not geocoded_stops:
+        raise ValueError(
+            "Nenhum endereço de parada pôde ser localizado. Tente incluir rua, número e bairro/cidade."
+        )
+
+    end_pt = None
+    if return_to_start:
+        end_pt = dict(start_pt)
+    elif end_address and end_address.strip():
+        end_pt = await _geocode_one(end_address, end_lat, end_lng)
+    elif end_lat is not None and end_lng is not None:
+        end_pt = await _geocode_one(end_address or "Destino final", end_lat, end_lng)
+
+    # 2. Montar lista de nós: [start, stop_0, stop_1, ..., (end opcional)]
+    nodes: List[Dict] = [start_pt] + geocoded_stops
+    end_idx: Optional[int] = None
+    if end_pt is not None:
+        nodes.append(end_pt)
+        end_idx = len(nodes) - 1
+
+    coords_list: List[Tuple[float, float]] = [(n["lat"], n["lng"]) for n in nodes]
+
+    # 3. Matriz real de tempo e distância via OSRM conforme o veículo (bike vs car)
+    osrm = _get_osrm_client(vehicle_clean)
+    matrix_res = await osrm.get_distance_matrix_async(coords_list)
+
+    dist_km = matrix_res.distances_km
+    dur_min = matrix_res.durations_min
+
+    # Se fallback Haversine foi usado, estima duração coerente com o veículo (bike ~14 km/h, car ~26 km/h urbano)
+    if not dur_min or matrix_res.fallback_used:
+        speed_kmh = 14.0 if vehicle_clean == "bike" else 26.0
+        dur_min = [
+            [(dist_km[i][j] / speed_kmh) * 60.0 for j in range(len(nodes))]
+            for i in range(len(nodes))
+        ]
+
+    # Custo combinado: prioriza menor tempo (segundos) + peso de distância (metros * 0.25) para menor KM
+    cost_matrix = [
+        [
+            int(round(dur_min[i][j] * 60.0 * 10 + dist_km[i][j] * 1000.0 * 0.25))
+            for j in range(len(nodes))
+        ]
+        for i in range(len(nodes))
+    ]
+
+    # 4. Resolver TSP
+    order = _solve_tsp_order(cost_matrix, start_idx=0, end_idx=end_idx)
+
+    # Extrair apenas as paradas intermediárias na ordem otimizada
+    stop_indices = [idx for idx in order if idx != 0 and idx != end_idx]
+
+    ordered_stops = []
+    for seq, node_idx in enumerate(stop_indices, start=1):
+        pt = nodes[node_idx]
+        ordered_stops.append(
+            {
+                "index": seq,
+                "address": pt["address"],
+                "lat": pt["lat"],
+                "lng": pt["lng"],
+                "bairro": pt.get("bairro") or "",
+                "cep": pt.get("cep") or "",
+                "status": "pending",
+                "failure_reason": None,
+                "notes": "",
+                "completed_at": None,
+            }
+        )
+
+    # 5. Calcular geometria, km total e duração total exatos do trajeto final
+    full_path_coords = [(start_pt["lat"], start_pt["lng"])] + [
+        (s["lat"], s["lng"]) for s in ordered_stops
+    ]
+    if end_pt is not None:
+        full_path_coords.append((end_pt["lat"], end_pt["lng"]))
+
+    geom_res = await osrm.get_route_geometry_async(full_path_coords)
+    total_distance_km = round(float(geom_res.distance_km or 0.0), 2)
+    total_duration_min = round(float(geom_res.duration_min or 0.0), 1)
+    if geom_res.fallback_used or total_distance_km <= 0:
+        total_distance_km = round(
+            sum(_haversine_km(full_path_coords[i], full_path_coords[i + 1]) * 1.25 for i in range(len(full_path_coords) - 1)),
+            2,
+        )
+        speed_kmh = 14.0 if vehicle_clean == "bike" else 26.0
+        total_duration_min = round((total_distance_km / speed_kmh) * 60.0, 1)
+
+    now = datetime.now()
+    vehicle_label = "Bike" if vehicle_clean == "bike" else "Carro"
+    route_name = (name or "").strip() or f"Rota {vehicle_label} — {now.strftime('%d/%m %H:%M')}"
+
+    route_dict = {
+        "id": str(uuid.uuid4())[:12],
+        "name": route_name,
+        "vehicle": vehicle_clean,
+        "status": "active",
+        "start_address": start_pt["address"],
+        "start_lat": start_pt["lat"],
+        "start_lng": start_pt["lng"],
+        "end_address": end_pt["address"] if end_pt else None,
+        "end_lat": end_pt["lat"] if end_pt else None,
+        "end_lng": end_pt["lng"] if end_pt else None,
+        "stops": ordered_stops,
+        "route_geometry": geom_res.geometry if geom_res and geom_res.geometry else None,
+        "total_distance_km": total_distance_km,
+        "total_duration_min": total_duration_min,
+        "actual_duration_min": None,
+        "total_stops": len(ordered_stops),
+        "delivered_count": 0,
+        "failed_count": 0,
+        "created_at": now.isoformat(),
+        "started_at": None,
+        "completed_at": None,
+        "failed_addresses": failed_addresses,
+    }
+
+    _save_solo_route(route_dict)
+    return route_dict
+
+
+def _row_to_dict(row: SoloRouteDB) -> Dict:
+    return {
+        "id": row.id,
+        "name": row.name,
+        "vehicle": row.vehicle,
+        "status": row.status,
+        "start_address": row.start_address,
+        "start_lat": row.start_lat,
+        "start_lng": row.start_lng,
+        "end_address": row.end_address,
+        "end_lat": row.end_lat,
+        "end_lng": row.end_lng,
+        "stops": row.stops or [],
+        "route_geometry": row.route_geometry,
+        "total_distance_km": row.total_distance_km or 0.0,
+        "total_duration_min": row.total_duration_min or 0.0,
+        "actual_duration_min": getattr(row, "actual_duration_min", None),
+        "total_stops": row.total_stops or len(row.stops or []),
+        "delivered_count": row.delivered_count or 0,
+        "failed_count": row.failed_count or 0,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "started_at": row.started_at.isoformat() if getattr(row, "started_at", None) else None,
+        "completed_at": row.completed_at.isoformat() if row.completed_at else None,
+    }
+
+
+def _load_fallback() -> List[Dict]:
+    if not FALLBACK_FILE.exists():
+        return []
+    try:
+        return json.loads(FALLBACK_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+
+
+def _save_fallback(items: List[Dict]) -> None:
+    FALLBACK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    FALLBACK_FILE.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _save_solo_route(data: Dict) -> None:
+    if db_manager.is_connected:
+        with db_manager.get_session() as session:
+            existing = session.query(SoloRouteDB).filter_by(id=data["id"]).first()
+            if existing:
+                existing.name = data["name"]
+                existing.status = data["status"]
+                existing.stops = data["stops"]
+                existing.delivered_count = data["delivered_count"]
+                existing.failed_count = data["failed_count"]
+                existing.actual_duration_min = data.get("actual_duration_min")
+                existing.started_at = (
+                    datetime.fromisoformat(data["started_at"]) if data.get("started_at") else None
+                )
+                existing.completed_at = (
+                    datetime.fromisoformat(data["completed_at"]) if data.get("completed_at") else None
+                )
+            else:
+                session.add(
+                    SoloRouteDB(
+                        id=data["id"],
+                        name=data["name"],
+                        vehicle=data["vehicle"],
+                        status=data["status"],
+                        start_address=data["start_address"],
+                        start_lat=data["start_lat"],
+                        start_lng=data["start_lng"],
+                        end_address=data.get("end_address"),
+                        end_lat=data.get("end_lat"),
+                        end_lng=data.get("end_lng"),
+                        stops=data["stops"],
+                        route_geometry=data.get("route_geometry"),
+                        total_distance_km=data["total_distance_km"],
+                        total_duration_min=data["total_duration_min"],
+                        actual_duration_min=data.get("actual_duration_min"),
+                        total_stops=data["total_stops"],
+                        delivered_count=data["delivered_count"],
+                        failed_count=data["failed_count"],
+                        created_at=datetime.fromisoformat(data["created_at"]) if data.get("created_at") else datetime.now(),
+                        started_at=datetime.fromisoformat(data["started_at"]) if data.get("started_at") else None,
+                        completed_at=datetime.fromisoformat(data["completed_at"]) if data.get("completed_at") else None,
+                    )
+                )
+        return
+
+    items = [r for r in _load_fallback() if r.get("id") != data["id"]]
+    items.insert(0, data)
+    _save_fallback(items)
+
+
+def list_solo_routes(limit: int = 50) -> List[Dict]:
+    if db_manager.is_connected:
+        with db_manager.get_session() as session:
+            rows = (
+                session.query(SoloRouteDB)
+                .order_by(SoloRouteDB.created_at.desc())
+                .limit(limit)
+                .all()
+            )
+            return [_row_to_dict(r) for r in rows]
+    return _load_fallback()[:limit]
+
+
+def get_solo_route(route_id: str) -> Optional[Dict]:
+    if db_manager.is_connected:
+        with db_manager.get_session() as session:
+            row = session.query(SoloRouteDB).filter_by(id=route_id).first()
+            return _row_to_dict(row) if row else None
+    return next((r for r in _load_fallback() if r.get("id") == route_id), None)
+
+
+def get_active_solo_route() -> Optional[Dict]:
+    if db_manager.is_connected:
+        with db_manager.get_session() as session:
+            row = (
+                session.query(SoloRouteDB)
+                .filter_by(status="active")
+                .order_by(SoloRouteDB.created_at.desc())
+                .first()
+            )
+            return _row_to_dict(row) if row else None
+    return next((r for r in _load_fallback() if r.get("status") == "active"), None)
+
+
+def _compute_actual_duration_min(started_at_iso: Optional[str], completed_at_iso: Optional[str]) -> Optional[float]:
+    if not started_at_iso or not completed_at_iso:
+        return None
+    try:
+        dt_start = datetime.fromisoformat(started_at_iso)
+        dt_end = datetime.fromisoformat(completed_at_iso)
+        mins = max(0.0, (dt_end - dt_start).total_seconds() / 60.0)
+        return round(mins, 1)
+    except Exception:
+        return None
+
+
+def start_solo_route(route_id: str) -> Optional[Dict]:
+    """Inicia a contagem de tempo real da rota solo."""
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+    if not route.get("started_at"):
+        route["started_at"] = datetime.now().isoformat()
+        _save_solo_route(route)
+    return route
+
+
+def update_solo_stop_status(
+    route_id: str,
+    stop_index: int,
+    status: str,
+    failure_reason: Optional[str] = None,
+    notes: Optional[str] = None,
+) -> Optional[Dict]:
+    """Marca uma parada como delivered, failed ou pending e atualiza contadores."""
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+
+    # Se o usuário marcar uma parada antes de clicar em Iniciar, inicia o cronômetro automaticamente
+    if status in ("delivered", "failed") and not route.get("started_at"):
+        route["started_at"] = datetime.now().isoformat()
+
+    stops = list(route.get("stops") or [])
+    found = False
+    for s in stops:
+        if int(s.get("index", 0)) == int(stop_index):
+            s["status"] = status
+            s["failure_reason"] = failure_reason if status == "failed" else None
+            if notes is not None:
+                s["notes"] = notes
+            s["completed_at"] = datetime.now().isoformat() if status in ("delivered", "failed") else None
+            found = True
+            break
+
+    if not found:
+        return None
+
+    delivered = sum(1 for s in stops if s.get("status") == "delivered")
+    failed = sum(1 for s in stops if s.get("status") == "failed")
+    all_done = len(stops) > 0 and (delivered + failed) >= len(stops)
+
+    route["stops"] = stops
+    route["delivered_count"] = delivered
+    route["failed_count"] = failed
+    if all_done:
+        now_iso = datetime.now().isoformat()
+        route["status"] = "completed"
+        route["completed_at"] = now_iso
+        route["actual_duration_min"] = _compute_actual_duration_min(route.get("started_at"), now_iso)
+
+    _save_solo_route(route)
+    return route
+
+
+def finish_solo_route(route_id: str, name: Optional[str] = None) -> Optional[Dict]:
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+    if name and name.strip():
+        route["name"] = name.strip()
+    now_iso = route.get("completed_at") or datetime.now().isoformat()
+    route["status"] = "completed"
+    route["completed_at"] = now_iso
+    if route.get("actual_duration_min") is None:
+        route["actual_duration_min"] = _compute_actual_duration_min(route.get("started_at"), now_iso)
+    _save_solo_route(route)
+    return route
+
+
+def delete_solo_route(route_id: str) -> bool:
+    if db_manager.is_connected:
+        with db_manager.get_session() as session:
+            deleted = session.query(SoloRouteDB).filter_by(id=route_id).delete()
+            return deleted > 0
+    items = _load_fallback()
+    new_items = [r for r in items if r.get("id") != route_id]
+    if len(new_items) < len(items):
+        _save_fallback(new_items)
+        return True
+    return False

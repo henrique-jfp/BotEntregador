@@ -82,6 +82,7 @@ async function assignMultipleRoutes({ sessionId, assignments }) {
 }
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { MapContainer, TileLayer, Polyline, Marker, useMap } from "react-leaflet";
+import { CARTO_VOYAGER_TILES } from "../lib/mapTiles";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 
@@ -632,8 +633,8 @@ export default function MapCircuitPremium({
           zoomControl={false}
         >
           <TileLayer
-            url="https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png"
-            attribution="© CartoDB"
+            url={CARTO_VOYAGER_TILES}
+            attribution="© CARTO"
           />
           {!hideUI && <FlyToStop position={[currentStop.lat, currentStop.lng]} />}
           <Polyline positions={polyline} color="#1a56ff" weight={6} opacity={0.95} />

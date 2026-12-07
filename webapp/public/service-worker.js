@@ -4,14 +4,16 @@
  */
 
 // Bump this version to force clients to refresh cached assets on next load
-const CACHE_VERSION = 'v1.2.2'; // 🔥 CACHE BUST: incrementado para forçar atualização
+const CACHE_VERSION = 'v2.0.5-mobilefix';
 const CACHE_NAME = `bot-entregador-${CACHE_VERSION}`;
 
 // Recursos estáticos para cache (sempre disponíveis offline)
 const STATIC_CACHE = [
   '/',
   '/index.html',
-  '/manifest.json'
+  '/manifest.json',
+  '/icon-192.png',
+  '/icon-512.png'
 ];
 
 // Recursos dinâmicos que podem ser cacheados sob demanda
@@ -283,17 +285,29 @@ function openDB() {
 }
 
 // ============================================
-// NOTIFICAÇÕES PUSH (Opcional)
+// NOTIFICAÇÕES PUSH (Web Push VAPID)
 // ============================================
 self.addEventListener('push', (event) => {
-  const data = event.data ? event.data.json() : {};
-  
+  let data = {};
+  if (event.data) {
+    try {
+      data = event.data.json();
+    } catch {
+      data = { body: event.data.text() };
+    }
+  }
+
   const options = {
-    body: data.body || 'Nova notificação do Bot Entregador',
+    body: data.body || 'Nova atualização no Bot Entregador',
     icon: '/icon-192.png',
     badge: '/icon-192.png',
+    tag: data.tag || 'botentregador-notification',
+    renotify: true,
     vibrate: [200, 100, 200],
-    data: data
+    data: {
+      url: data.url || '/',
+      ...data
+    }
   };
 
   event.waitUntil(
@@ -303,9 +317,18 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  
+  const targetUrl = (event.notification.data && event.notification.data.url) || '/';
+
   event.waitUntil(
-    clients.openWindow(event.notification.data.url || '/')
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
+      for (const client of windowClients) {
+        if ('focus' in client) {
+          client.navigate(targetUrl).catch(() => {});
+          return client.focus();
+        }
+      }
+      return clients.openWindow(targetUrl);
+    })
   );
 });
 

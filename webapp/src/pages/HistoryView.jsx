@@ -1,479 +1,392 @@
-import React, { useState, useEffect } from 'react';
-import { Archive, MapPin, Users, DollarSign, Calendar, ChevronDown, Download, Clock, Package, TrendingUp, ChevronRight, History, FolderOpen, Trash2 } from 'lucide-react';
-import { fetchSafe } from '../api_client';
+import React, { useEffect, useMemo, useState } from 'react'
+import {
+  Archive,
+  Bike,
+  Car,
+  CheckCircle2,
+  ChevronDown,
+  Clock,
+  Flag,
+  MapPin,
+  Package,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Trash2,
+  Users,
+  XCircle,
+  Zap,
+} from 'lucide-react'
+import { fetchSafe } from '../api_client'
 
-const HistoryView = () => {
-  const [sessions, setSessions] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [expandedSession, setExpandedSession] = useState(null);
-  const [filter, setFilter] = useState('all');
-  const [activeSession, setActiveSession] = useState(null);
+/**
+ * Histórico Unificado e Otimizado:
+ * Exibe todas as rotas (Roteirizador + Rota Rápida) na mesma lista cronológica,
+ * no mesmo formato de card, com filtros por origem/status e expansão de detalhes.
+ */
+export default function HistoryView() {
+  const [routes, setRoutes] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [expandedId, setExpandedId] = useState(null)
+  const [sourceFilter, setSourceFilter] = useState('all') // 'all' | 'rapida' | 'roteirizador'
+  const [statusFilter, setStatusFilter] = useState('all') // 'all' | 'completed' | 'active'
+  const [searchTerm, setSearchTerm] = useState('')
 
-  // Carregar histórico de sessões
-  useEffect(() => {
-    fetchHistory();
-    fetchActiveSession();
-  }, []);
-
-  const fetchHistory = async () => {
+  const loadHistory = async () => {
+    setLoading(true)
     try {
-      const { ok, json, error } = await fetchSafe('/history/sessions?limit=100');
-      if (ok) setSessions(json.sessions || (Array.isArray(json) ? json : []));
-      else {
-        console.error('Erro ao carregar histórico:', error);
-        setSessions([]);
-      }
-      setLoading(false);
-    } catch (error) {
-      console.error('Erro ao carregar histórico:', error);
-      setLoading(false);
-    }
-  };
-
-  const deleteSession = async (sessionId, e) => {
-    e.stopPropagation();
-    try {
-      // Tenta exclusão normal
-      let { ok, json, error } = await fetchSafe(`/session/${sessionId}`, { method: 'DELETE' });
-      // Se falhou por sessão em uso, tenta forçar
-      if (!ok || json.status !== 'success') {
-        const msg = json?.detail || json?.message || error || '';
-        if (msg.includes('Sessão em uso') && msg.includes('force=true')) {
-          if (window.confirm('A sessão está em uso (rotas atribuídas ou não finalizadas).\nDeseja forçar a exclusão? Isso removerá todos os dados não finalizados.')) {
-            ({ ok, json, error } = await fetchSafe(`/session/${sessionId}?force=true`, { method: 'DELETE' }));
-            if (!ok || json.status !== 'success') {
-              throw new Error(json?.detail || json?.message || error || 'Erro ao forçar exclusão');
-            }
-          } else {
-            return;
-          }
-        } else {
-          throw new Error(msg || 'Erro ao excluir sessão');
-        }
-      }
-      // Remove da lista local instantaneamente
-      setSessions(prev => prev.filter(s => s.id !== sessionId));
-      if (activeSession && activeSession.session_id === sessionId) {
-        fetchActiveSession();
-      }
-      if (window.fetchDelivererRoutes) window.fetchDelivererRoutes();
-      window.location.reload();
-    } catch (error) {
-      alert('Erro ao excluir sessão: ' + (error?.message || error));
-    }
-  };
-
-  // Deleta diretamente com force após confirmação — usado pelo botão principal
-  const handleDeleteClick = async (sessionId, e) => {
-    e.stopPropagation();
-    const ok = window.confirm('Essa ação removerá TODOS os dados financeiros, rotas e pacotes vinculados a essa sessão PERMANENTEMENTE.\n\nDeseja realmente continuar?');
-    if (!ok) return;
-
-    try {
-      const { ok, json, error } = await fetchSafe(`/session/${sessionId}?force=true`, { method: 'DELETE' });
-      if (!ok || json.status !== 'success') {
-        throw new Error(json?.detail || json?.message || error || 'Erro ao excluir sessão');
-      }
-
-      setSessions(prev => prev.filter(s => s.id !== sessionId));
-      if (activeSession && activeSession.session_id === sessionId) {
-        fetchActiveSession();
-      }
-      if (window.fetchDelivererRoutes) window.fetchDelivererRoutes();
-      window.location.reload();
-    } catch (error) {
-      alert('Erro ao excluir sessão: ' + (error?.message || error));
-    }
-  };
-
-  const fetchActiveSession = async () => {
-    try {
-      const { ok, json, error } = await fetchSafe('/session/state');
-      if (ok && json?.active) {
-        setActiveSession(json);
+      const { ok, json } = await fetchSafe('/history/sessions?limit=100')
+      if (ok) {
+        setRoutes(json?.sessions || (Array.isArray(json) ? json : []))
       } else {
-        setActiveSession(null);
+        setRoutes([])
       }
-    } catch (error) {
-      console.error('Erro ao carregar sessão ativa:', error);
-      setActiveSession(null);
+    } catch {
+      setRoutes([])
+    } finally {
+      setLoading(false)
     }
-  };
-
-  // Retomar sessão - carregar estado completo
-  const handleResumeSession = async (sessionId) => {
-    try {
-      const { ok, json, error } = await fetchSafe(`/session/${sessionId}/resume`);
-      if (!ok) throw new Error(error || 'Erro ao carregar sessão');
-      
-      // Salva sessão no localStorage para recuperação
-      localStorage.setItem('resuming_session', JSON.stringify(data));
-      localStorage.setItem('current_session_id', sessionId);
-      
-      // ✅ SEMPRE vai para a aba 'map' para visualizar as rotas
-      window.location.href = `/?tab=map&session_id=${sessionId}`;
-    } catch (error) {
-      console.error('Erro ao retomar sessão:', error);
-      alert('Erro ao carregar sessão. Tente novamente.');
-    }
-  };
-
-  // Formatar moeda
-  const formatCurrency = (value) => {
-    return new Intl.NumberFormat('pt-BR', {
-      style: 'currency',
-      currency: 'BRL',
-    }).format(value || 0);
-  };
-
-  // Formatar data
-  const formatDate = (dateString) => {
-    if (!dateString) return '-';
-    return new Date(dateString).toLocaleString('pt-BR');
-  };
-
-  // Calcular duração
-  const calculateDuration = (created, completed) => {
-    if (!created || !completed) return '-';
-    const start = new Date(created);
-    const end = new Date(completed);
-    const minutes = Math.round((end - start) / 60000);
-    return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-  };
-
-  // Baixar relatório CSV
-  const handleDownloadReport = async (sessionId) => {
-    try {
-      // Implementar endpoint para export CSV
-      window.open(`/api/session/${sessionId}/export`, '_blank');
-    } catch (error) {
-      console.error('Erro ao baixar relatório:', error);
-    }
-  };
-
-  // Filtrar sessões
-  const filteredSessions = filter === 'all' 
-    ? sessions 
-    : filter === 'active'
-    ? sessions.filter(s => !s.is_completed && s.status !== 'completed')
-    : filter === 'empty'
-    ? sessions.filter(s => !s.is_completed && (s.addresses_count === 0 || !s.addresses_count))
-    : sessions.filter(s => s.is_completed || s.status === 'completed');
-
-  if (loading) {
-    return (
-      <div className="space-y-4 animate-fade-in p-6 container-responsive p-responsive">
-        <div className="skeleton h-24 rounded-2xl" />
-        <div className="skeleton h-16 rounded-xl" />
-        <div className="skeleton h-32 rounded-2xl" />
-        <div className="skeleton h-32 rounded-2xl" />
-      </div>
-    );
   }
 
+  useEffect(() => {
+    loadHistory()
+  }, [])
+
+  const handleDelete = async (item, e) => {
+    e.stopPropagation()
+    const isRapida = item.source === 'rapida'
+    const okConfirm = window.confirm(
+      `Excluir permanentemente "${item.session_name}" do histórico?`
+    )
+    if (!okConfirm) return
+
+    const endpoint = isRapida
+      ? `/solo-routes/${item.id}`
+      : `/session/${item.id}?force=true`
+    const { ok, json, error } = await fetchSafe(endpoint, { method: 'DELETE' })
+    if (ok) {
+      setRoutes((prev) => prev.filter((r) => !(r.id === item.id && r.source === item.source)))
+    } else {
+      alert(json?.detail || error || 'Não foi possível excluir a rota')
+    }
+  }
+
+  const handleResumeSession = async (sessionId, e) => {
+    e.stopPropagation()
+    const { ok, json, error } = await fetchSafe(`/session/${sessionId}/resume`, { method: 'POST' })
+    if (ok) {
+      window.location.href = '/?tab=analysis'
+    } else {
+      alert(json?.detail || error || 'Erro ao retomar sessão')
+    }
+  }
+
+  const filteredRoutes = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase()
+    return routes.filter((item) => {
+      const src = item.source || 'roteirizador'
+      if (sourceFilter !== 'all' && src !== sourceFilter) return false
+      if (statusFilter === 'completed' && !item.is_completed) return false
+      if (statusFilter === 'active' && item.is_completed) return false
+      if (term) {
+        const nameMatch = (item.session_name || '').toLowerCase().includes(term)
+        const startMatch = (item.start_address || '').toLowerCase().includes(term)
+        if (!nameMatch && !startMatch) return false
+      }
+      return true
+    })
+  }, [routes, sourceFilter, statusFilter, searchTerm])
+
+  const summary = useMemo(() => {
+    let totalDelivered = 0
+    let totalFailed = 0
+    routes.forEach((r) => {
+      totalDelivered += r.statistics?.total_delivered || 0
+      totalFailed += r.statistics?.total_failed || 0
+    })
+    return { total: routes.length, totalDelivered, totalFailed }
+  }, [routes])
+
   return (
-    <div className="space-y-6 animate-fade-in container-responsive p-responsive">
-      {/* Header Premium */}
-      <div className="card-premium p-6 container-responsive p-responsive">
-        <div className="flex items-center gap-4">
-          <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-primary-500 to-purple-600 flex items-center justify-center shadow-lg shadow-primary-500/30">
-            <Archive className="w-7 h-7 text-white" />
-          </div>
-          <div>
-            <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
-              📚 Histórico de Sessões
-            </h1>
-            <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-              {filteredSessions.length} sessão(ões) finalizada(s)
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* Status da Sessão */}
-      <div className="card-premium p-5 container-responsive p-responsive">
-        <div className="flex items-center justify-between">
-          <div>
-            <h3 className="text-sm font-bold text-gray-700 dark:text-gray-200">Status da Sessão</h3>
-            <p className="text-xs text-gray-500 dark:text-gray-400">Monitoramento em tempo real</p>
-          </div>
-          {activeSession?.active ? (
-            <span className="px-3 py-1 rounded-full text-xs font-bold bg-green-100 text-green-700">ATIVA</span>
-          ) : (
-            <span className="px-3 py-1 rounded-full text-xs font-bold bg-gray-100 text-gray-600">INATIVA</span>
-          )}
-        </div>
-
-        <div className="mt-4">
-          {activeSession?.active ? (
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-green-50/70 border border-green-200 rounded-xl p-4">
-              <div>
-                <div className="text-sm font-semibold text-green-800">Sessão ativa: {activeSession.session_name || activeSession.session_id?.slice(0, 8)}</div>
-                <div className="text-xs text-green-700 mt-1">
-                  {activeSession.total_packages || 0} pacotes • {activeSession.num_deliverers || 0} entregadores
-                </div>
-              </div>
-              <button
-                onClick={() => handleResumeSession(activeSession.session_id)}
-                className="px-4 py-2 rounded-lg bg-green-600 text-white text-sm font-semibold shadow-lg shadow-green-500/30"
-              >
-                Retomar sessão
-              </button>
+    <div className="max-w-3xl mx-auto space-y-4 pb-24 animate-fade-in">
+      {/* Header compacto + métricas */}
+      <div className="card-premium p-5 space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-indigo-600 to-purple-600 flex items-center justify-center text-white shadow-md">
+              <Archive size={22} />
             </div>
-          ) : (
-            <div className="text-sm text-gray-500 dark:text-gray-400">Nenhuma sessão ativa</div>
-          )}
-        </div>
-      </div>
-
-      {/* Filtros Premium */}
-      <div className="flex gap-2 flex-wrap container-responsive">
-        {[
-          { value: 'all', label: 'Todas', icon: FolderOpen },
-          { value: 'active', label: 'Ativas', icon: Clock },
-          { value: 'empty', label: 'Vazias', icon: Trash2 },
-          { value: 'completed', label: 'Completas', icon: Archive }
-        ].map(({ value, label, icon: Icon }) => (
+            <div>
+              <h1 className="text-xl font-black text-gray-900 dark:text-white leading-tight">
+                Histórico de Rotas
+              </h1>
+              <p className="text-xs text-gray-500 dark:text-gray-400">
+                {summary.total} rota(s) • ✅ {summary.totalDelivered} sucesso(s) • ❌ {summary.totalFailed} insucesso(s)
+              </p>
+            </div>
+          </div>
           <button
-            key={value}
-            onClick={() => setFilter(value)}
-            className={`px-4 py-2.5 rounded-xl font-semibold transition-all flex items-center gap-2 ${
-              filter === value
-                ? 'bg-primary-600 text-white shadow-lg shadow-primary-500/30'
-                : 'bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700'
-            }`}
-          >            <Icon size={16} />
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {/* Botão de Limpeza em Massa (quando filtro = empty) */}
-      {filter === 'empty' && filteredSessions.length > 0 && (
-        <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl p-4 container-responsive p-responsive">
-          <p className="text-sm text-red-700 dark:text-red-300 mb-3">
-            🗑️ {filteredSessions.length} sessões vazias encontradas
-          </p>
-          <button
-            onClick={async () => {
-              if (!window.confirm(`Tem certeza? Vai deletar ${filteredSessions.length} sessões vazias.`)) return;
-              setLoading(true);
-              let deleted = 0;
-              for (const s of filteredSessions) {
-                try {
-                  await fetch(`/api/session/${s.id}`, { method: 'DELETE' });
-                  deleted++;
-                } catch (e) {
-                  console.error('Erro ao deletar:', e);
-                }
-              }
-              alert(`✅ ${deleted} sessões deletadas`);
-              fetchHistory();
-              setLoading(false);
-            }}
-            className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors text-sm font-semibold"
+            type="button"
+            onClick={loadHistory}
+            className="p-2.5 rounded-xl bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 text-gray-600 dark:text-gray-300 transition"
+            title="Atualizar histórico"
           >
-            Deletar Tudo
+            <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
           </button>
         </div>
-      )}
 
-      {/* Lista de Sessões ou Empty State */}
-      {filteredSessions.length === 0 ? (
-        <div className="card-premium container-responsive p-responsive">
-          <div className="empty-state">
-            <div className="empty-state-icon">
-              <History className="w-10 h-10 text-gray-400" />
-            </div>
-            <h3 className="empty-state-title">Nenhuma sessão finalizada ainda</h3>
-            <p className="empty-state-description">
-              Suas sessões de entrega finalizadas aparecerão aqui. Importe um romaneio, distribua as rotas e finalize as entregas para começar.
-            </p>
-            
-            {/* Quick Stats Placeholder */}
-            <div className="grid grid-cols-3 gap-4 w-full max-w-md mt-2 table-responsive">
-              <div className="bg-gray-50 dark:bg-gray-800 rounded-xl p-4 text-center">
-                <Package className="w-6 h-6 text-primary-500 mx-auto mb-2" />
-                <p className="text-xs text-gray-500 dark:text-gray-400">Entregas</p>
-                <p className="text-lg font-bold text-gray-900 dark:text-white">0</p>
-              </div>
-              <div className="bg-gray-50 dark:bg-gray-800 rounded-xl p-4 text-center">
-                <TrendingUp className="w-6 h-6 text-green-500 mx-auto mb-2" />
-                <p className="text-xs text-gray-500 dark:text-gray-400">Lucro Total</p>
-                <p className="text-lg font-bold text-gray-900 dark:text-white">R$ 0</p>
-              </div>
-              <div className="bg-gray-50 dark:bg-gray-800 rounded-xl p-4 text-center">
-                <Clock className="w-6 h-6 text-blue-500 mx-auto mb-2" />
-                <p className="text-xs text-gray-500 dark:text-gray-400">Horas</p>
-                <p className="text-lg font-bold text-gray-900 dark:text-white">0h</p>
-              </div>
-            </div>
+        {/* Busca + Filtros unificados */}
+        <div className="space-y-2.5">
+          <div className="relative">
+            <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
+            <input
+              type="text"
+              className="input-premium !pl-10 py-2 text-sm"
+              placeholder="Buscar por nome da rota ou endereço..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+            />
           </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { id: 'all', label: 'Todas' },
+              { id: 'rapida', label: '⚡ Rápida' },
+              { id: 'roteirizador', label: '📦 Roteirizador' },
+            ].map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setSourceFilter(f.id)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                  sourceFilter === f.id
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-200'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+
+            <span className="mx-1 text-gray-300 dark:text-gray-700">|</span>
+
+            {[
+              { id: 'all', label: 'Qualquer status' },
+              { id: 'completed', label: 'Concluídas' },
+              { id: 'active', label: 'Ativas' },
+            ].map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setStatusFilter(s.id)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                  statusFilter === s.id
+                    ? 'bg-gray-900 dark:bg-white text-white dark:text-gray-900'
+                    : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-200'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Lista Unificada */}
+      {loading ? (
+        <div className="space-y-3">
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="skeleton h-24 rounded-2xl" />
+          ))}
+        </div>
+      ) : filteredRoutes.length === 0 ? (
+        <div className="card-premium p-10 text-center space-y-2">
+          <Archive size={36} className="mx-auto text-gray-400" />
+          <p className="font-bold text-gray-700 dark:text-gray-200">Nenhuma rota encontrada</p>
+          <p className="text-xs text-gray-500 dark:text-gray-400">
+            Suas rotas do Roteirizador e da Rota Rápida aparecerão juntas aqui.
+          </p>
         </div>
       ) : (
-        <div className="space-y-3 list-responsive">
-          {filteredSessions.map((session) => (
-            <div
-              key={session.id}
-              className="card-premium overflow-hidden container-responsive p-responsive"
-            >
-                {/* Card Header - Clicável */}
-                <div
-                  onClick={() => setExpandedSession(expandedSession === session.id ? null : session.id)}
-                  className="w-full p-6 hover:bg-gray-50 dark:hover:bg-gray-700 transition flex items-center justify-between"
-                >
-                  <div className="flex items-center gap-4 flex-1 text-left list-responsive">
-                    <div className="flex-1">
-                      <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-2 text-responsive">
-                        Sessão #{session.id.slice(0, 8)}
-                      </h3>
-                      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm table-responsive">
-                        <div>
-                          <p className="text-gray-500 dark:text-gray-400 text-responsive">Criada</p>
-                          <p className="text-gray-900 dark:text-white font-medium text-responsive">
-                            {formatDate(session.created_at)}
-                          </p>
-                        </div>
-                        <div>
-                          <p className="text-gray-500 dark:text-gray-400 text-responsive">Endereços</p>
-                          <p className="text-gray-900 dark:text-white font-medium text-responsive">
-                            {session.addresses_count || 0}
-                          </p>
-                        </div>
-                        <div>
-                          <p className="text-gray-500 dark:text-gray-400 text-responsive">Entregadores</p>
-                          <p className="text-gray-900 dark:text-white font-medium text-responsive">
-                            {session.deliverers_count || 0}
-                          </p>
-                        </div>
-                        <div>
-                          <p className="text-gray-500 dark:text-gray-400 text-responsive">Duração</p>
-                          <p className="text-gray-900 dark:text-white font-medium text-responsive">
-                            {calculateDuration(session.created_at, session.completed_at)}
-                          </p>
-                        </div>
-                      </div>
+        <div className="space-y-3">
+          {filteredRoutes.map((item) => {
+            const isRapida = item.source === 'rapida'
+            const key = `${item.source || 'roteirizador'}-${item.id}`
+            const isOpen = expandedId === key
+            const delivered = item.statistics?.total_delivered || 0
+            const failed = item.statistics?.total_failed || 0
+            const total = item.addresses_count || 0
+            const successRate = total > 0 ? Math.round((delivered / total) * 100) : 0
+            const failureReasons = item.statistics?.failure_reasons || {}
+
+            return (
+              <div
+                key={key}
+                onClick={() => setExpandedId(isOpen ? null : key)}
+                className="card-premium p-4 cursor-pointer hover:border-indigo-400 dark:hover:border-indigo-600 transition"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    {/* Badges de origem + veículo + status */}
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {isRapida ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300">
+                          <Zap size={11} /> Rápida
+                          {item.vehicle === 'bike' ? <Bike size={11} className="ml-0.5" /> : <Car size={11} className="ml-0.5" />}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-purple-100 dark:bg-purple-900/50 text-purple-700 dark:text-purple-300">
+                          <Sparkles size={11} /> Roteirizador
+                        </span>
+                      )}
+
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                          item.is_completed
+                            ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300'
+                        }`}
+                      >
+                        {item.is_completed ? 'Concluída' : 'Em andamento'}
+                      </span>
+
+                      {item.created_at && (
+                        <span className="text-[11px] text-gray-400 flex items-center gap-1">
+                          <Clock size={11} />
+                          {new Date(item.created_at).toLocaleString('pt-BR', {
+                            day: '2-digit',
+                            month: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Nome da rota */}
+                    <h3 className="font-black text-base text-gray-900 dark:text-white truncate">
+                      {item.session_name}
+                    </h3>
+
+                    {/* Métricas compactas */}
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-600 dark:text-gray-300">
+                      <span className="inline-flex items-center gap-1 font-semibold">
+                        <Package size={13} className="text-gray-400" /> {total} parada(s)
+                      </span>
+                      <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                        ✅ {delivered} ({successRate}%)
+                      </span>
+                      {failed > 0 && (
+                        <span className="text-rose-600 dark:text-rose-400 font-bold">
+                          ❌ {failed}
+                        </span>
+                      )}
+                      {isRapida ? (
+                        <span className="text-gray-500 dark:text-gray-400">
+                          {item.distance_km || 0} km •{' '}
+                          {item.actual_duration_min != null
+                            ? `⏱ ${Math.round(item.actual_duration_min)} min reais`
+                            : `~${Math.round(item.duration_min || 0)} min est.`}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-gray-500 dark:text-gray-400">
+                          <Users size={13} /> {item.deliverers_count || 0} entregador(es)
+                        </span>
+                      )}
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 md:gap-3 justify-end">
-                    {/* Botão Retomar */}
-                    {!session.is_completed && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleResumeSession(session.id);
-                        }}
-                        className="px-3 py-1 md:px-4 md:py-2 bg-green-500 hover:bg-green-600 text-white rounded-lg font-bold text-xs md:text-sm transition flex items-center gap-1 md:gap-2 whitespace-nowrap"
-                      >
-                        <span className="hidden md:inline">▶️ Retomar</span>
-                        <span className="md:hidden">Retomar</span>
-                      </button>
-                    )}
-                    
-                    {/* Botão Excluir - VERMELHO e VISÍVEL */}
-                    <button
-                      onClick={(e) => handleDeleteClick(session.id, e)}
-                      className="px-3 py-1 md:px-4 md:py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg font-bold text-xs md:text-sm transition flex items-center gap-1 md:gap-2 shadow-lg whitespace-nowrap"
-                      title="Excluir sessão permanentemente"
-                    >
-                      <Trash2 size={16} className="md:w-[18px]" />
-                      <span className="hidden md:inline">Excluir</span>
-                      <span className="md:hidden">Del</span>
-                    </button>
 
+                  {/* Ações */}
+                  <div className="flex items-center gap-1 flex-shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => handleDelete(item, e)}
+                      className="p-2 rounded-xl text-gray-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
+                      title="Excluir do histórico"
+                    >
+                      <Trash2 size={16} />
+                    </button>
                     <ChevronDown
-                      className={`w-5 h-5 md:w-6 md:h-6 text-gray-400 transition-transform flex-shrink-0 ${expandedSession === session.id ? 'transform rotate-180' : ''}`}
+                      size={18}
+                      className={`text-gray-400 transition-transform ${isOpen ? 'rotate-180' : ''}`}
                     />
                   </div>
                 </div>
 
-                {/* Expanded Content */}
-                {expandedSession === session.id && (
-                  <div className="border-t dark:border-gray-700 p-6 bg-gray-50 dark:bg-gray-700/30">
-                    {/* Estatísticas */}
-                    {session.statistics && Object.keys(session.statistics).length > 0 && (
-                      <div className="mb-6">
-                        <h4 className="font-bold text-gray-900 dark:text-white mb-4">
-                          📊 Estatísticas
-                        </h4>
-                        <div className="bg-white dark:bg-gray-800 p-4 rounded-lg text-sm space-y-2 table-responsive">
-                          {Object.entries(session.statistics)
-                            .filter(([key]) => key !== 'failure_reasons')
-                            .map(([key, value]) => (
-                            <div key={key} className="flex justify-between">
-                              <span className="text-gray-600 dark:text-gray-400 capitalize">
-                                {key.replace(/_/g, ' ')}:
+                {/* Detalhes expandidos */}
+                {isOpen && (
+                  <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-800 space-y-2.5 text-xs">
+                    {isRapida ? (
+                      <>
+                        {item.start_address && (
+                          <div className="flex items-center gap-1.5 text-gray-600 dark:text-gray-300">
+                            <MapPin size={13} className="text-emerald-500 flex-shrink-0" />
+                            <span><strong>Início:</strong> {item.start_address}</span>
+                          </div>
+                        )}
+                        <div className="space-y-1">
+                          {(item.stops || []).map((s) => (
+                            <div
+                              key={s.index}
+                              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-gray-50 dark:bg-gray-800/70"
+                            >
+                              <span className="truncate text-gray-800 dark:text-gray-200">
+                                <strong>{s.index}.</strong> {s.address}
                               </span>
-                              <span className="font-medium text-gray-900 dark:text-white">
-                                {typeof value === 'number' ? value.toFixed(0) : value}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Motivos de Falha */}
-                    {session.statistics?.failure_reasons && Object.keys(session.statistics.failure_reasons).length > 0 && (
-                      <div className="mb-6">
-                        <h4 className="font-bold text-red-600 dark:text-red-400 mb-4 flex items-center gap-2">
-                          <XCircle className="w-5 h-5" />
-                          Motivos de Insucesso
-                        </h4>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          {Object.entries(session.statistics.failure_reasons).map(([reason, count]) => (
-                            <div key={reason} className="bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-800 p-3 rounded-xl flex justify-between items-center">
-                              <span className="text-sm font-semibold text-red-700 dark:text-red-300">{reason}</span>
-                              <span className="bg-red-200 dark:bg-red-900/50 text-red-800 dark:text-red-200 px-2 py-0.5 rounded-lg text-xs font-bold">
-                                {count} {count === 1 ? 'pacote' : 'pacotes'}
+                              <span className="flex-shrink-0 font-bold">
+                                {s.status === 'delivered' ? (
+                                  <span className="text-emerald-600 inline-flex items-center gap-1">
+                                    <CheckCircle2 size={13} /> Sucesso
+                                  </span>
+                                ) : s.status === 'failed' ? (
+                                  <span className="text-rose-600 inline-flex items-center gap-1">
+                                    <XCircle size={13} /> {s.failure_reason || 'Insucesso'}
+                                  </span>
+                                ) : (
+                                  <span className="text-gray-400">Pendente</span>
+                                )}
                               </span>
                             </div>
                           ))}
                         </div>
+                        {item.end_address && (
+                          <div className="flex items-center gap-1.5 text-gray-600 dark:text-gray-300">
+                            <Flag size={13} className="text-purple-500 flex-shrink-0" />
+                            <span><strong>Fim:</strong> {item.end_address}</span>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="space-y-2">
+                        {Object.keys(failureReasons).length > 0 && (
+                          <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 space-y-1">
+                            <p className="font-bold text-rose-700 dark:text-rose-300">Motivos de insucesso:</p>
+                            {Object.entries(failureReasons).map(([reason, count]) => (
+                              <div key={reason} className="flex justify-between text-rose-600 dark:text-rose-400">
+                                <span>{reason}</span>
+                                <span className="font-bold">{count}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {!item.is_completed && (
+                          <button
+                            type="button"
+                            onClick={(e) => handleResumeSession(item.id, e)}
+                            className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs"
+                          >
+                            Retomar no Roteirizador
+                          </button>
+                        )}
                       </div>
                     )}
-
-                    {/* Meta */}
-                    <div className="mb-6">
-                      <h4 className="font-bold text-gray-900 dark:text-white mb-4">ℹ️ Informações</h4>
-                      <div className="bg-white dark:bg-gray-800 p-4 rounded-lg text-sm space-y-2 table-responsive">
-                        <div className="flex justify-between">
-                          <span className="text-gray-600 dark:text-gray-400">ID</span>
-                          <span className="font-mono text-gray-900 dark:text-white">{session.id}</span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-gray-600 dark:text-gray-400">Status</span>
-                          <span className="px-2 py-1 bg-green-100 dark:bg-green-900 text-green-800 dark:text-green-200 rounded text-xs font-medium">
-                            {session.status}
-                          </span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-gray-600 dark:text-gray-400">Atualizado</span>
-                          <span className="text-gray-900 dark:text-white">
-                            {formatDate(session.last_updated)}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Botões de Ação */}
-                    <div className="flex gap-2 container-responsive">
-                      <button
-                        onClick={() => handleDownloadReport(session.id)}
-                        className="flex-1 btn-primary flex items-center justify-center gap-2"
-                      >
-                        <Download className="w-4 h-4" />
-                        Exportar Relatório
-                      </button>
-                    </div>
                   </div>
                 )}
-            </div>
-          ))}
+              </div>
+            )
+          })}
         </div>
       )}
     </div>
-  );
-};
-
-export default HistoryView;
+  )
+}

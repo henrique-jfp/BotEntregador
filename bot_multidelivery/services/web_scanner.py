@@ -3,6 +3,7 @@
 Scan automático de barcodes usando câmera do celular
 """
 import logging
+import os
 from fastapi import FastAPI, WebSocket, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -15,8 +16,15 @@ from .barcode_separator import barcode_separator
 
 logger = logging.getLogger(__name__)
 
-# FastAPI app para web scanner
-scanner_app = FastAPI(title="Bot Multi-Entregador API")
+_IS_DEBUG = os.getenv("DEBUG", "false").lower() in ("1", "true", "yes")
+
+# FastAPI app para web scanner / API (desabilita docs/openapi em produção)
+scanner_app = FastAPI(
+    title="Bot Multi-Entregador API",
+    docs_url="/docs" if _IS_DEBUG else None,
+    redoc_url="/redoc" if _IS_DEBUG else None,
+    openapi_url="/openapi.json" if _IS_DEBUG else None,
+)
 
 # 🛡️ CONFIGURAÇÃO DE SEGURANÇA (CORS)
 # Permite que o Frontend (React) converse com o Backend sem bloqueios

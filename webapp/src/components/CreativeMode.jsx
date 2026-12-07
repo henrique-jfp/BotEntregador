@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, useMap, LayersControl } from 'react-leaflet';
+import { CARTO_VOYAGER_TILES } from '../lib/mapTiles';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { Filter, MapPin, CheckSquare, Square, Save, Palette, Layers, PaintBucket, Eye, EyeOff, Navigation2, Crosshair, ChevronDown, ChevronRight, List as ListIcon, Map as MapIcon, Search, Eraser } from 'lucide-react';
@@ -689,7 +690,7 @@ export default function CreativeMode({ sessionId, sessionBase, onSaved, initialB
         <MapContainer center={mapCenter} zoom={13} style={{ height: '100%', width: '100%', zIndex: 10 }}>
             <LayersControl position="topright">
                 <LayersControl.BaseLayer name="Mapa Suave" checked>
-                    <TileLayer url="https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png" />
+                    <TileLayer url={CARTO_VOYAGER_TILES} />
                 </LayersControl.BaseLayer>
                 <LayersControl.BaseLayer name="Satélite">
                     <TileLayer url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}" />

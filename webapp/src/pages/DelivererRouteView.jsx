@@ -10,8 +10,10 @@ import { fetchWithAuth } from '../api_client'
 
 // --- CONFIGURAÇÃO DE ESTILO E ÍCONES ---
 
+import { CARTO_VOYAGER_TILES } from '../lib/mapTiles';
+
 // Estilo do Mapa (Clean/Muted)
-const MAP_TILES_URL = "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png";
+const MAP_TILES_URL = CARTO_VOYAGER_TILES;
 
 const FAILURE_REASONS = [
   "Pacote Avariado",
@@ -130,21 +132,14 @@ export default function DelivererRouteView() {
   };
 
   useEffect(() => {
-    // 1. Identificar se é acesso via Token Público ou User ID
+    // 1. Identificar se é acesso via Token Público ou sessão PWA autenticada
     const pathParts = window.location.pathname.split('/');
-    // Verifica se a URL contém 'public/deliverer'
     const isPublicLink = window.location.pathname.includes('/public/deliverer');
     const tokenOrId = pathParts[pathParts.length - 1];
 
-    const params = new URLSearchParams(window.location.search);
-    const idFromQuery = params.get('user_id');
-    
-    // Prioridade: Token da URL pública > ID da URL > ID da Query > Telegram User ID
-    const identifier = (isPublicLink && tokenOrId) ? tokenOrId : 
-                       (tokenOrId && tokenOrId.length > 10 ? tokenOrId : idFromQuery || (window.Telegram?.WebApp?.initDataUnsafe?.user?.id));
-    
-    console.log("🔍 Rota ID/Token:", identifier, "Public:", isPublicLink);
-    if (!identifier) {
+    const identifier = isPublicLink ? tokenOrId : null;
+
+    if (isPublicLink && !identifier) {
       setError('Rota não identificada')
       setLoading(false)
       return
@@ -214,7 +209,7 @@ export default function DelivererRouteView() {
       
       let url = isPublic 
         ? `/api/deliverer/public-route/${identifier}`
-        : `/api/deliverer/route?user_id=${identifier}`;
+        : `/api/deliverer/route`;
         
       const res = await fetchWithAuth(url)
       if (!res.ok) throw new Error('Rota não carregada')
@@ -303,7 +298,7 @@ export default function DelivererRouteView() {
         const pathParts = window.location.pathname.split('/');
         const isPublicLink = window.location.pathname.includes('/public/deliverer');
         const tokenOrId = pathParts[pathParts.length - 1];
-        const identifier = isPublicLink ? tokenOrId : (new URLSearchParams(window.location.search).get('user_id') || tokenOrId);
+        const identifier = isPublicLink ? tokenOrId : null;
         await fetchUserRoute(identifier, isPublicLink);
         // Auto-center na próxima pendente será tratado pelo useEffect/fetchUserRoute logic se implementado,
         // mas aqui vamos forçar recentralizar se o usuário completou a atual

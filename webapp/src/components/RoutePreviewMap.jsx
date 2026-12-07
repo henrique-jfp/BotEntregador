@@ -4,6 +4,7 @@
  */
 import React, { useEffect, useRef } from 'react';
 import { MapContainer, TileLayer, Marker, Polyline, useMap, Popup } from 'react-leaflet';
+import { CARTO_LIGHT_TILES } from '../lib/mapTiles';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 
@@ -191,7 +192,7 @@ export default function RoutePreviewMap({
         attributionControl={false}
       >
         <TileLayer
-          url="https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png"
+          url={CARTO_LIGHT_TILES}
         />
         
         {/* Ajustar bounds automaticamente */}

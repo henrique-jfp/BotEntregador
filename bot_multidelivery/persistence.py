@@ -53,6 +53,8 @@ class DataStore:
                         deliverer_db = session.query(DelivererDB).filter_by(telegram_id=d.telegram_id).first()
                         if deliverer_db:
                             deliverer_db.name = d.name
+                            deliverer_db.whatsapp_phone = d.whatsapp_phone
+                            deliverer_db.pin_hash = d.pin_hash
                             deliverer_db.is_partner = d.is_partner
                             deliverer_db.max_capacity = d.max_capacity
                             deliverer_db.is_active = d.is_active
@@ -63,6 +65,8 @@ class DataStore:
                             deliverer_db = DelivererDB(
                                 telegram_id=d.telegram_id,
                                 name=d.name,
+                                whatsapp_phone=d.whatsapp_phone,
+                                pin_hash=d.pin_hash,
                                 is_partner=d.is_partner,
                                 max_capacity=d.max_capacity,
                                 is_active=d.is_active,
@@ -80,6 +84,8 @@ class DataStore:
         data = [{
             'telegram_id': d.telegram_id,
             'name': d.name,
+            'whatsapp_phone': d.whatsapp_phone,
+            'pin_hash': d.pin_hash,
             'is_partner': d.is_partner,
             'max_capacity': d.max_capacity,
             'is_active': d.is_active,
@@ -102,6 +108,8 @@ class DataStore:
                     return [Deliverer(
                         telegram_id=d.telegram_id,
                         name=d.name,
+                        whatsapp_phone=getattr(d, "whatsapp_phone", None),
+                        pin_hash=getattr(d, "pin_hash", None),
                         is_partner=d.is_partner,
                         max_capacity=d.max_capacity,
                         is_active=d.is_active,
@@ -122,6 +130,8 @@ class DataStore:
         return [Deliverer(
             telegram_id=d['telegram_id'],
             name=d['name'],
+            whatsapp_phone=d.get('whatsapp_phone'),
+            pin_hash=d.get('pin_hash'),
             is_partner=d['is_partner'],
             max_capacity=d.get('max_capacity', 50),
             is_active=d.get('is_active', True),

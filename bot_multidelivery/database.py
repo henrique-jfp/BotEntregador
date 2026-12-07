@@ -21,6 +21,8 @@ class DelivererDB(Base):
     
     telegram_id = Column(BigInteger, primary_key=True)
     name = Column(String(100), nullable=False)
+    whatsapp_phone = Column(String(20), nullable=True)
+    pin_hash = Column(String(200), nullable=True)
     is_partner = Column(Boolean, default=False)
     max_capacity = Column(Integer, default=50)
     is_active = Column(Boolean, default=True)
@@ -32,6 +34,48 @@ class DelivererDB(Base):
     # Relacionamentos
     routes = relationship("RouteDB", back_populates="deliverer")
     packages = relationship("PackageDB", back_populates="deliverer")
+
+
+class PushSubscriptionDB(Base):
+    """Tabela de inscrições Web Push (PWA VAPID)"""
+    __tablename__ = 'push_subscriptions'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_role = Column(String(20), nullable=False, index=True)  # 'admin' ou 'deliverer'
+    user_id = Column(BigInteger, nullable=False, index=True)   # 0 para admin, id do entregador para deliverer
+    endpoint = Column(Text, nullable=False, unique=True)
+    p256dh = Column(Text, nullable=False)
+    auth = Column(Text, nullable=False)
+    user_agent = Column(String(255), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
+class SoloRouteDB(Base):
+    """Tabela de rotas solo rápidas (estilo Zeo / Circuit, independente dos roteirizadores multi-entregador)"""
+    __tablename__ = 'solo_routes'
+
+    id = Column(String(36), primary_key=True)
+    name = Column(String(200), nullable=False)
+    vehicle = Column(String(20), nullable=False, default='car')  # 'bike' | 'car'
+    status = Column(String(20), nullable=False, default='active', index=True)  # 'active' | 'completed'
+    start_address = Column(Text, nullable=False)
+    start_lat = Column(Float, nullable=False)
+    start_lng = Column(Float, nullable=False)
+    end_address = Column(Text, nullable=True)
+    end_lat = Column(Float, nullable=True)
+    end_lng = Column(Float, nullable=True)
+    stops = Column(JSON, nullable=False, default=list)
+    route_geometry = Column(JSON, nullable=True)
+    total_distance_km = Column(Float, default=0.0)
+    total_duration_min = Column(Float, default=0.0)
+    actual_duration_min = Column(Float, nullable=True)
+    total_stops = Column(Integer, default=0)
+    delivered_count = Column(Integer, default=0)
+    failed_count = Column(Integer, default=0)
+    created_at = Column(DateTime, default=datetime.now, index=True)
+    started_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
 
 
 class SessionDB(Base):
@@ -242,6 +286,12 @@ class DatabaseManager:
     def run_manual_migrations(self):
         """Executa comandos SQL manuais para garantir que o schema está atualizado"""
         migrations = [
+            # Colunas de contato e acesso PWA dos entregadores
+            "ALTER TABLE deliverers ADD COLUMN IF NOT EXISTS whatsapp_phone VARCHAR(20);",
+            "ALTER TABLE deliverers ADD COLUMN IF NOT EXISTS pin_hash VARCHAR(200);",
+            # Colunas de cronômetro real em solo_routes
+            "ALTER TABLE solo_routes ADD COLUMN IF NOT EXISTS started_at TIMESTAMP;",
+            "ALTER TABLE solo_routes ADD COLUMN IF NOT EXISTS actual_duration_min DOUBLE PRECISION;",
             # Colunas para Sessions
             "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS current_step VARCHAR(50) DEFAULT 'idle';",
             "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS romaneios_data JSON;",

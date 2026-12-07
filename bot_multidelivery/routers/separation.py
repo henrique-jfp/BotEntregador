@@ -47,12 +47,30 @@ async def start_separation_session():
                     "progress": 0
                 }
             }
+
+        if active_session.routes and all(
+            route.status == "completed" for route in active_session.routes
+        ):
+            barcode_separator.clear()
+            return {
+                "success": True,
+                "session": {
+                    "id": active_session.session_id,
+                    "total_packages": 0,
+                    "scanned_packages": 0,
+                    "progress": 0,
+                    "completed": True,
+                },
+            }
         
         # Inicializa modo separação com assignments reais
         barcode_separator.start_separation_mode(active_session)
         total_points = len(barcode_separator.assignments)
         scanned_points = len(barcode_separator.scanned)
         progress = int((scanned_points / total_points) * 100) if total_points > 0 else 0
+        completed = progress >= 100
+        if completed:
+            barcode_separator.clear()
 
         return {
             "success": True,
@@ -60,7 +78,8 @@ async def start_separation_session():
                 "id": active_session.session_id,
                 "total_packages": total_points,
                 "scanned_packages": scanned_points,
-                "progress": progress
+                "progress": progress,
+                "completed": completed,
             }
         }
     except Exception as e:
@@ -70,6 +89,23 @@ async def start_separation_session():
             "session": None,
             "error": str(e)
         }
+
+
+@router.post("/skip")
+async def skip_separation_session():
+    """Encerra somente a etapa auxiliar de separação física."""
+    try:
+        active_session = session_manager.get_active_session()
+        barcode_separator.clear()
+        return {
+            "success": True,
+            "skipped": True,
+            "session_id": active_session.session_id if active_session else None,
+            "message": "Separação pulada. O sistema está pronto para uma nova separação.",
+        }
+    except Exception as e:
+        logger.error(f"❌ Erro ao pular separação: {e}")
+        raise HTTPException(status_code=500, detail="Não foi possível reiniciar a separação")
 
 
 class ScanRequest(BaseModel):
@@ -122,7 +158,8 @@ async def scan_barcode(request: ScanRequest):
                     "scanned": scanned_points,
                     "total": total_points,
                     "percentage": progress
-                }
+                },
+                "completed": completed
             }
         
         # Não encontrado

@@ -97,14 +97,16 @@ async def health_check(response: Response):
     except Exception as e:
         checks["session_persistence"] = {"status": "error", "error": str(e)}
 
-    # 5. 🔑 Variáveis de Ambiente Críticas
+    # 5. 🔑 Variáveis de Ambiente Críticas (Modo PWA sem Telegram)
     env_vars = {
-        "TELEGRAM_BOT_TOKEN": bool(os.getenv("TELEGRAM_BOT_TOKEN")),
+        "AUTH_SESSION_SECRET": bool(os.getenv("AUTH_SESSION_SECRET")),
+        "VAPID_PUSH": bool(os.getenv("VAPID_PUBLIC_KEY") and os.getenv("VAPID_PRIVATE_KEY")),
         "WEBAPP_URL": os.getenv("WEBAPP_URL", "Not Set"),
         "DATABASE_URL": "Set" if os.getenv("DATABASE_URL") else "NOT SET!"
     }
-    checks["env"] = {"status": "ok" if env_vars["TELEGRAM_BOT_TOKEN"] else "error", "vars": env_vars}
-    if not env_vars["TELEGRAM_BOT_TOKEN"]:
+    env_ok = env_vars["AUTH_SESSION_SECRET"] and bool(os.getenv("DATABASE_URL"))
+    checks["env"] = {"status": "ok" if env_ok else "error", "vars": env_vars}
+    if not env_ok:
         critical_failure = True
 
     # Resultado Final

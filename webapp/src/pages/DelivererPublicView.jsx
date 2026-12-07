@@ -101,7 +101,7 @@ export default function DelivererPublicView() {
       const nextPending = stopsCopy.findIndex((s, i) => i > selectedIndex && !(s.status === 'delivered' || s.delivered));
       setSelectedIndex(nextPending === -1 ? null : nextPending);
 
-      const q = new URLSearchParams({ route_id: route.route_id || '', stop_index: String(selectedIndex), status });
+      const q = new URLSearchParams({ route_id: route.route_id || '', stop_index: String(selectedIndex), status, token });
       const resp = await fetch(`/api/deliverer/complete-stop?${q.toString()}`, { method: 'POST' });
       if (!resp.ok) {
         // revert on error
@@ -125,7 +125,7 @@ export default function DelivererPublicView() {
 
   const doTransfer = async () => {
     if (selectedIndex === null) return;
-    const target = prompt('Transferir para (nome ou telegram id):');
+    const target = prompt('Transferir para (nome ou ID do entregador):');
     if (!target) return;
     try {
       // Optimistic transfer: remove stop locally
@@ -157,9 +157,13 @@ export default function DelivererPublicView() {
       <div className="p-3 bg-white border-b shadow-sm" style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
         <div>
           <h3 className="font-bold text-lg">Rota de: {route.deliverer_name || 'Entregador'}</h3>
-          <p className="text-sm text-gray-600">Visualização pública e minimalista — apenas navegação</p>
+          <p className="text-sm text-gray-600">Mapa e romaneio completo</p>
         </div>
-        <div style={{fontSize:12,color:'#374151'}}>{deliveredCount}/{(route.stops || []).length} entregues</div>
+        <div className="flex items-center gap-2">
+          <a className="px-3 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold" href={`/api/deliverer/public-route/${token}/excel`}>Excel</a>
+          <a className="px-3 py-2 rounded-lg bg-gray-700 text-white text-xs font-semibold" href={`/api/deliverer/public-route/${token}/pdf`}>PDF</a>
+          <span style={{fontSize:12,color:'#374151'}}>{deliveredCount}/{(route.stops || []).length}</span>
+        </div>
       </div>
       <div style={{ height: 'calc(100vh - 72px)', position: 'relative' }}>
         <MapCircuitPremium

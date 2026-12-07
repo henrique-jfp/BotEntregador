@@ -16,6 +16,8 @@ class DelivererService:
     def add_deliverer(
         telegram_id: int,
         name: str,
+        whatsapp_phone: Optional[str] = None,
+        pin_hash: Optional[str] = None,
         is_partner: bool = False,
         max_capacity: int = 50
     ) -> Deliverer:
@@ -25,6 +27,8 @@ class DelivererService:
         deliverer = Deliverer(
             telegram_id=telegram_id,
             name=name,
+            whatsapp_phone=whatsapp_phone,
+            pin_hash=pin_hash,
             is_partner=is_partner,
             max_capacity=max_capacity,
             is_active=True,

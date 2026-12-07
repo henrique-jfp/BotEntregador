@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { LayoutDashboard, Package, Map as MapIcon, Users, RefreshCw, Navigation, Sparkles, Zap, TrendingUp, Award, Moon, Sun, Archive, Trash2, Laptop } from 'lucide-react'
+import { LayoutDashboard, Package, Map as MapIcon, Users, RefreshCw, Navigation, Sparkles, Zap, TrendingUp, Award, Moon, Sun, Archive, Trash2, Laptop, LogOut, Bike, Car, MapPin, Clock, Play } from 'lucide-react'
 import MapCircuitPremium from './pages/MapCircuitPremium.jsx'
 import MapRealtimeView from './components/MapRealtimeView'
 import TeamView from './TeamView'
@@ -11,6 +11,9 @@ import HeatmapView from './HeatmapView'
 import MapsView from './pages/MapsView'
 import DelivererPublicView from './pages/DelivererPublicView'
 import DelivererRouteView from './pages/DelivererRouteView.jsx'
+import SoloRouteView from './pages/SoloRouteView.jsx'
+import LoginPage from './pages/LoginPage.jsx'
+import PwaControls from './components/PwaControls'
 import ProgressBar from './components/ProgressBar'
 import OfflineIndicator from './components/OfflineIndicator'
 import ZonaSulWarMap from './components/ZonaSulWarMap'
@@ -30,18 +33,9 @@ function App() {
   const [loadingProgress, setLoadingProgress] = useState(0)
   const [teamMembers, setTeamMembers] = useState([])
   const [zonalMapData, setZonalMapData] = useState({})
+  const [topNeighborhoods, setTopNeighborhoods] = useState([])
+  const [dashboardPeriod, setDashboardPeriod] = useState('today') // 'today' | 'week' | 'month'
   const responsive = useResponsive()
-  const [forceDesktop, setForceDesktop] = useState(localStorage.getItem('forceDesktop') === '1');
-
-  const toggleForceDesktop = () => {
-    const isForcing = localStorage.getItem('forceDesktop') === '1';
-    if (isForcing) {
-      localStorage.removeItem('forceDesktop');
-    } else {
-      localStorage.setItem('forceDesktop', '1');
-    }
-    window.location.reload();
-  };
 
 
   // 1. Inicialização e Auth
@@ -70,87 +64,74 @@ function App() {
     // Verifica query param ?tab= para navegação direta
     const params = new URLSearchParams(window.location.search);
     if (params.get('tab')) {
-      // Mapear tabs legados/alias para os nomes corretos
       const tabMap = {
-        'myroute': 'routes',  // Entregador abrindo rota via Telegram
-        'route': 'routes',    // Alias
+        'myroute': 'routes',
+        'route': 'routes',
       };
       const requestedTab = params.get('tab');
       setActiveTab(tabMap[requestedTab] || requestedTab);
     }
 
-    // Tenta pegar do Telegram WebApp
-    if (window.Telegram && window.Telegram.WebApp) {
-      const tg = window.Telegram.WebApp
-      tg.ready()
-      tg.expand()
-      
-      if (tg.initDataUnsafe?.user) {
-        setTgUser(tg.initDataUnsafe.user)
-        userId = tg.initDataUnsafe.user.id
-      }
-    }
-
-    // Fallback para Dev
-    if (!userId) {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('user_id')) {
-        userId = parseInt(params.get('user_id'));
-        setTgUser({ id: userId, first_name: 'Dev User' });
-      }
-    }
-
-    if (userId) {
-      fetchUserData(userId);
-    } else {
-      setRoleInfo({ role: 'guest' });
-    }
+    // Autenticação PWA por sessão cookie HttpOnly (Admin ou Entregador)
+    fetch('/api/auth/session', { credentials: 'include' })
+      .then((response) => {
+        if (!response.ok) throw new Error('Não autenticado')
+        return response.json()
+      })
+      .then((data) => {
+        setTgUser({ id: data.id ?? 0, first_name: data.name })
+        fetchUserData(data.id ?? 0)
+      })
+      .catch(() => setRoleInfo({ role: 'guest' }));
 
     return () => mediaQuery.removeEventListener('change', handleDarkModeChange);
   }, [])
+
+  const handleLogout = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' })
+    } catch {}
+    setTgUser(null)
+    setRouteInfo(null)
+    setAdminStats(null)
+    setRoleInfo({ role: 'guest' })
+  }
 
   // 2. Fetch de Dados
   const fetchUserData = async (id) => {
     setLoading(true)
     try {
-      // Auth (usa helper que valida JSON e fornece erro legível)
-      const authData = await fetchJsonWithAuth(`/auth/me?user_id=${id}`)
+      const authData = await fetchJsonWithAuth(`/auth/me`)
       setRoleInfo(authData)
 
-      // Fetch paralelo dependendo da role
       const promises = []
-      
 
       if (authData.role === 'admin') {
         promises.push(
-            fetchWithAuth(`/admin/stats`)
+            fetchWithAuth(`/admin/stats?period=${dashboardPeriod}`)
                 .then(r => r.json())
                 .then(data => setAdminStats(data))
         )
-        // Buscar equipe para o dashboard
-        promises.push(
-            fetchWithAuth(`/admin/team`)
-                .then(r => r.json())
-                .then(data => setTeamMembers(data || []))
-                .catch(() => setTeamMembers([]))
-        )
-        // Buscar dados do mapa zonal (se disponível)
         promises.push(
             fetchWithAuth(`/analytics/neighborhood-stats?days=7`)
                 .then(r => r.json())
                 .then(data => {
-                  // Converter para formato do mapa
+                  const list = data.neighborhoods || [];
+                  setTopNeighborhoods(list.slice(0, 5));
                   const mapData = {};
-                  (data.neighborhoods || []).forEach(n => {
+                  list.forEach(n => {
                     mapData[n.name] = { volume: n.total_deliveries || 0, status: n.success_rate > 90 ? 'bom' : n.success_rate > 70 ? 'medio' : 'ruim' };
                   });
                   setZonalMapData(mapData);
                 })
-                .catch(() => setZonalMapData({}))
+                .catch(() => {
+                  setTopNeighborhoods([]);
+                  setZonalMapData({});
+                })
         )
-      } else if (authData.role === 'deliverer' || authData.is_partner) {
+      } else if (authData.role === 'deliverer') {
         promises.push(
-            fetchWithAuth(`/api/deliverer/route?user_id=${id}`)
+            fetchWithAuth(`/api/deliverer/route`)
                 .then(r => r.json())
                 .then(data => setRouteInfo(data))
         )
@@ -280,166 +261,290 @@ function App() {
     return <DelivererPublicView />;
   }
 
+  const handlePeriodChange = async (nextPeriod) => {
+    setDashboardPeriod(nextPeriod)
+    try {
+      const res = await fetchWithAuth(`/admin/stats?period=${nextPeriod}`)
+      if (res.ok) {
+        const data = await res.json()
+        setAdminStats(data)
+      }
+    } catch {}
+  }
+
   const renderAdminDashboard = () => {
-    
+    const acc = adminStats?.accumulated || {}
+    const recentRoutes = adminStats?.recent_routes || []
+    const activeRoute = adminStats?.active_route || null
+    const maxBairroVolume = topNeighborhoods.length > 0
+      ? Math.max(...topNeighborhoods.map((b) => b.total_deliveries || 1), 1)
+      : 1
+
     return (
     <div className={`${responsive.isDesktop ? 'space-y-6' : 'space-y-4'} animate-fade-in`}>
-      {/* Hero Stats Card - Compacto */}
+      {/* Bloco 1 — Hero Visão Geral (Hoje por padrão + Semana / Mês) */}
       <div className="relative overflow-hidden gradient-primary rounded-3xl p-5 text-white shadow-glass">
         <div className="absolute top-0 right-0 w-32 h-32 bg-white/10 rounded-full blur-3xl -mr-16 -mt-16" />
-        <div className="relative z-10">
-          <div className="flex items-center justify-between mb-3">
+        <div className="relative z-10 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <p className="text-sm font-medium text-white/80">Painel Administrativo</p>
-              <h2 className={`font-bold ${responsive.isDesktop ? 'text-2xl' : 'text-xl'}`}>Visão Geral 🚀</h2>
+              <p className="text-xs font-medium text-white/80">Painel Administrativo</p>
+              <h2 className={`font-black ${responsive.isDesktop ? 'text-2xl' : 'text-xl'}`}>Visão Geral 🚀</h2>
             </div>
-            <div className="w-10 h-10 bg-white/20 backdrop-blur-sm rounded-xl flex items-center justify-center">
-              <Sparkles className="w-5 h-5" />
+
+            {/* Filtros de período: Hoje (zera todo dia), Semana vigente, Mês vigente */}
+            <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-black/20 backdrop-blur-sm border border-white/15">
+              {[
+                { id: 'today', label: 'Hoje' },
+                { id: 'week', label: 'Semana' },
+                { id: 'month', label: 'Mês' },
+              ].map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => handlePeriodChange(p.id)}
+                  className={`px-3 py-1 rounded-xl text-xs font-bold transition ${
+                    dashboardPeriod === p.id
+                      ? 'bg-white text-indigo-700 shadow-sm'
+                      : 'text-white/80 hover:text-white'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
             </div>
           </div>
-          
-          <div className={`grid gap-2 ${responsive.isDesktop ? 'grid-cols-4' : 'grid-cols-2'}`}>
-            <div className="bg-white/10 backdrop-blur-sm rounded-lg p-3 border border-white/20">
-              <div className="flex items-center gap-1.5 text-white/70 text-xs mb-1">
-                <Package className="w-3 h-3" />
-                <span>Pacotes</span>
+
+          <div className={`grid gap-2.5 ${responsive.isDesktop ? 'grid-cols-4' : 'grid-cols-2'}`}>
+            <div className="bg-white/10 backdrop-blur-sm rounded-2xl p-3 border border-white/20">
+              <div className="flex items-center gap-1.5 text-white/75 text-xs mb-1">
+                <Package className="w-3.5 h-3.5" />
+                <span>Entregas</span>
               </div>
               <p className="text-2xl font-black">{adminStats?.packages_total || 0}</p>
+              <p className="text-[11px] text-white/70">{adminStats?.routes_count || 0} rota(s)</p>
             </div>
-            <div className="bg-white/10 backdrop-blur-sm rounded-lg p-3 border border-white/20">
-              <div className="flex items-center gap-1.5 text-white/70 text-xs mb-1">
-                <Zap className="w-3 h-3" />
-                <span>Entregues</span>
+
+            <div className="bg-white/10 backdrop-blur-sm rounded-2xl p-3 border border-white/20">
+              <div className="flex items-center gap-1.5 text-white/75 text-xs mb-1">
+                <Zap className="w-3.5 h-3.5" />
+                <span>Sucessos</span>
               </div>
-              <p className="text-2xl font-black text-green-300">{adminStats?.delivered || 0}</p>
+              <p className="text-2xl font-black text-emerald-300">{adminStats?.delivered || 0}</p>
+              <p className="text-[11px] text-emerald-200">{adminStats?.success_rate || 0}% taxa</p>
             </div>
-            {responsive.isDesktop && (
-              <>
-                <div className="bg-white/10 backdrop-blur-sm rounded-lg p-3 border border-white/20">
-                  <div className="flex items-center gap-1.5 text-white/70 text-xs mb-1">
-                    <Users className="w-3 h-3" />
-                    <span>Entregadores</span>
-                  </div>
-                  <p className="text-2xl font-black text-blue-300">{adminStats?.active_deliverers || 0}</p>
-                </div>
-                <div className="bg-white/10 backdrop-blur-sm rounded-lg p-3 border border-white/20">
-                  <div className="flex items-center gap-1.5 text-white/70 text-xs mb-1">
-                    <TrendingUp className="w-3 h-3" />
-                    <span>Pendentes</span>
-                  </div>
-                  <p className="text-2xl font-black text-yellow-300">{adminStats?.pending || 0}</p>
-                </div>
-              </>
-            )}
+
+            <div className="bg-white/10 backdrop-blur-sm rounded-2xl p-3 border border-white/20">
+              <div className="flex items-center gap-1.5 text-white/75 text-xs mb-1">
+                <TrendingUp className="w-3.5 h-3.5" />
+                <span>Insucessos / Pend.</span>
+              </div>
+              <p className="text-2xl font-black text-amber-300">
+                {adminStats?.failed || 0}
+                <span className="text-sm font-bold text-white/70"> / {adminStats?.pending || 0}</span>
+              </p>
+              <p className="text-[11px] text-white/70">falhas / pendentes</p>
+            </div>
+
+            <div className="bg-white/10 backdrop-blur-sm rounded-2xl p-3 border border-white/20">
+              <div className="flex items-center gap-1.5 text-white/75 text-xs mb-1">
+                <Navigation className="w-3.5 h-3.5" />
+                <span>KM / Tempo</span>
+              </div>
+              <p className="text-2xl font-black text-sky-200">{adminStats?.distance_km || 0} km</p>
+              <p className="text-[11px] text-white/70">{Math.round(adminStats?.duration_min || 0)} min em rota</p>
+            </div>
           </div>
         </div>
       </div>
 
-      {/* Grid Principal - 2 colunas em desktop */}
-      <div className={`grid gap-4 ${responsive.isDesktop ? 'grid-cols-2' : 'grid-cols-1'}`}>
-        
-        {/* Card da Equipe */}
-        <div className="card-premium p-4">
-          <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-lg bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center">
-                <Users className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-              </div>
-              <h3 className="font-bold text-gray-900 dark:text-white text-sm">Equipe</h3>
+      {/* Rota Ativa OU Ações Rápidas (sem botão Remover Sessão) */}
+      {activeRoute ? (
+        <button
+          type="button"
+          onClick={() => setActiveTab(activeRoute.source === 'rapida' ? 'solo' : 'analysis')}
+          className="w-full card-premium p-4 border-2 border-emerald-500/40 bg-emerald-50/70 dark:bg-emerald-950/25 hover:bg-emerald-100/70 transition flex items-center justify-between gap-3 text-left"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-emerald-500 text-white flex items-center justify-center flex-shrink-0 shadow">
+              <Play size={18} className="fill-current" />
             </div>
-            <button 
-              onClick={() => setActiveTab('team')}
-              className="text-xs text-primary-600 dark:text-primary-400 hover:underline font-medium"
+            <div className="min-w-0">
+              <p className="text-xs font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                Rota em andamento • {activeRoute.source === 'rapida' ? 'Rápida' : 'Roteirizador'}
+              </p>
+              <p className="font-bold text-gray-900 dark:text-white truncate">{activeRoute.name}</p>
+              <p className="text-xs text-gray-600 dark:text-gray-300">
+                {activeRoute.delivered}/{activeRoute.total} concluídas • {activeRoute.pending} pendente(s)
+              </p>
+            </div>
+          </div>
+          <span className="text-emerald-600 dark:text-emerald-400 font-black text-sm whitespace-nowrap">
+            Continuar →
+          </span>
+        </button>
+      ) : (
+        <div className="grid grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={() => setActiveTab('solo')}
+            className="p-4 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-sm shadow-lg flex items-center justify-center gap-2 transition active:scale-95"
+          >
+            <Zap size={18} /> Nova Rota Rápida
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('analysis')}
+            className="p-4 rounded-2xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 hover:border-indigo-400 text-gray-800 dark:text-white font-bold text-sm shadow-sm flex items-center justify-center gap-2 transition active:scale-95"
+          >
+            <Sparkles size={18} className="text-indigo-500" /> Roteirizador
+          </button>
+        </div>
+      )}
+
+      {/* Métricas Reais Acumuladas (Histórico total — nunca zera) */}
+      <div className="card-premium p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="font-black text-sm text-gray-900 dark:text-white flex items-center gap-2">
+            <Award size={16} className="text-indigo-500" /> Métricas Acumuladas (Geral)
+          </h3>
+          <span className="text-[11px] font-semibold text-gray-400">Todo o histórico</span>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div className="p-3 rounded-xl bg-gray-50 dark:bg-gray-800/70">
+            <p className="text-[11px] text-gray-500 dark:text-gray-400">Entregas Concluídas</p>
+            <p className="text-lg font-black text-gray-900 dark:text-white">{acc.total_delivered || 0}</p>
+          </div>
+          <div className="p-3 rounded-xl bg-gray-50 dark:bg-gray-800/70">
+            <p className="text-[11px] text-gray-500 dark:text-gray-400">Taxa de Sucesso</p>
+            <p className="text-lg font-black text-emerald-600 dark:text-emerald-400">{acc.success_rate || 0}%</p>
+          </div>
+          <div className="p-3 rounded-xl bg-gray-50 dark:bg-gray-800/70">
+            <p className="text-[11px] text-gray-500 dark:text-gray-400">KM Acumulados</p>
+            <p className="text-lg font-black text-indigo-600 dark:text-indigo-400">{acc.total_distance_km || 0} km</p>
+          </div>
+          <div className="p-3 rounded-xl bg-gray-50 dark:bg-gray-800/70">
+            <p className="text-[11px] text-gray-500 dark:text-gray-400">Rotas Realizadas</p>
+            <p className="text-lg font-black text-gray-900 dark:text-white">{acc.total_routes || 0}</p>
+          </div>
+        </div>
+      </div>
+
+      {/* Grid Inferior: Top 5 Bairros (7 dias) + Últimas 3 Rotas */}
+      <div className={`grid gap-4 ${responsive.isDesktop ? 'grid-cols-2' : 'grid-cols-1'}`}>
+        {/* Top 5 Bairros (últimos 7 dias) — substitui o mapa SVG no Dashboard */}
+        <div className="card-premium p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="font-black text-sm text-gray-900 dark:text-white flex items-center gap-2">
+              <MapPin size={16} className="text-purple-500" /> Top 5 Bairros (7 dias)
+            </h3>
+            <button
+              type="button"
+              onClick={() => setActiveTab('heatmap')}
+              className="text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
             >
-              Gerenciar →
+              Abrir Cérebro →
             </button>
           </div>
-          
-          {teamMembers.length > 0 ? (
-            <div className="flex flex-wrap gap-2">
-              {teamMembers.slice(0, 6).map((member, idx) => (
-                <div 
-                  key={member.id || idx}
-                  className="flex items-center gap-2 bg-gray-50 dark:bg-gray-800 rounded-full px-3 py-1.5"
-                >
-                  <div className={`w-6 h-6 rounded-full flex items-center justify-center text-white text-xs font-bold ${
-                    ['bg-blue-500', 'bg-green-500', 'bg-purple-500', 'bg-orange-500', 'bg-pink-500', 'bg-cyan-500'][idx % 6]
-                  }`}>
-                    {member.name?.charAt(0)?.toUpperCase() || '?'}
+
+          {topNeighborhoods.length > 0 ? (
+            <div className="space-y-2.5">
+              {topNeighborhoods.map((b, idx) => {
+                const pctWidth = Math.max(8, Math.round(((b.total_deliveries || 0) / maxBairroVolume) * 100))
+                return (
+                  <div key={b.name} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-gray-800 dark:text-gray-200 flex items-center gap-1.5">
+                        <span className="w-5 h-5 rounded-full bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 text-[10px] font-black flex items-center justify-center">
+                          {idx + 1}
+                        </span>
+                        {b.name}
+                      </span>
+                      <span className="font-semibold text-gray-600 dark:text-gray-300">
+                        {b.total_deliveries} • <span className="text-emerald-600 dark:text-emerald-400">{b.success_rate}%</span>
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-gray-100 dark:bg-gray-800 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-purple-500"
+                        style={{ width: `${pctWidth}%` }}
+                      />
+                    </div>
                   </div>
-                  <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                    {member.name?.split(' ')[0] || 'Entregador'}
-                  </span>
-                  {member.is_partner && <span className="text-xs">⭐</span>}
-                </div>
-              ))}
-              {teamMembers.length > 6 && (
-                <div className="flex items-center gap-1 text-xs text-gray-500 dark:text-gray-400 px-2">
-                  +{teamMembers.length - 6} mais
-                </div>
-              )}
+                )
+              })}
             </div>
           ) : (
-            <p className="text-sm text-gray-500 dark:text-gray-400">Nenhum entregador cadastrado</p>
+            <p className="text-xs text-gray-500 dark:text-gray-400 py-4 text-center">
+              Nenhuma entrega registrada nos últimos 7 dias.
+            </p>
           )}
         </div>
-      </div>
 
-      {/* Cérebro Geográfico - Mapa SVG */}
-      <div className="card-premium p-4">
-        <ZonaSulWarMap 
-          data={zonalMapData}
-          compact={true}
-          onBairroClick={(bairro) => {
-            console.log('Bairro clicado:', bairro);
-            // Pode abrir detalhes do bairro no futuro
-          }}
-        />
-      </div>
+        {/* Últimas Rotas (3 mais recentes) */}
+        <div className="card-premium p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="font-black text-sm text-gray-900 dark:text-white flex items-center gap-2">
+              <Archive size={16} className="text-indigo-500" /> Últimas Rotas
+            </h3>
+            <button
+              type="button"
+              onClick={() => setActiveTab('history')}
+              className="text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+            >
+              Ver histórico →
+            </button>
+          </div>
 
-      {/* Status da Sessão - Compacto */}
-      <div className="card-premium p-4">
-        <div className="flex items-center gap-3 mb-3">
-          <div className="w-8 h-8 rounded-lg gradient-primary flex items-center justify-center">
-            <RefreshCw className={`w-4 h-4 text-white ${loading ? 'animate-spin' : ''}`} />
-          </div>
-          <div>
-            <h3 className="font-bold text-gray-900 dark:text-white text-sm">Status da Sessão</h3>
-            <p className="text-xs text-gray-500 dark:text-gray-400">Monitoramento em tempo real</p>
-          </div>
+          {recentRoutes.length > 0 ? (
+            <div className="space-y-2">
+              {recentRoutes.map((r) => (
+                <div
+                  key={`${r.source}-${r.id}`}
+                  onClick={() => setActiveTab('history')}
+                  className="p-3 rounded-xl bg-gray-50 dark:bg-gray-800/70 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/30 cursor-pointer transition flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black ${
+                        r.source === 'rapida'
+                          ? 'bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300'
+                          : 'bg-purple-100 dark:bg-purple-900/50 text-purple-700 dark:text-purple-300'
+                      }`}>
+                        {r.source === 'rapida' ? (
+                          <>{r.vehicle === 'bike' ? <Bike size={10} /> : <Car size={10} />} Rápida</>
+                        ) : (
+                          <>Roteirizador</>
+                        )}
+                      </span>
+                      {r.created_at && (
+                        <span className="text-[10px] text-gray-400 flex items-center gap-0.5">
+                          <Clock size={10} />
+                          {new Date(r.created_at).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-sm font-bold text-gray-900 dark:text-white truncate mt-0.5">
+                      {r.name}
+                    </p>
+                  </div>
+                  <div className="text-right flex-shrink-0 text-xs">
+                    <p className="font-bold text-emerald-600 dark:text-emerald-400">
+                      ✅ {r.delivered}/{r.total_stops}
+                    </p>
+                    {r.distance_km > 0 && (
+                      <p className="text-[11px] text-gray-500 dark:text-gray-400">{r.distance_km} km</p>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-gray-500 dark:text-gray-400 py-4 text-center">
+              Suas 3 rotas mais recentes aparecerão aqui.
+            </p>
+          )}
         </div>
-        
-        {adminStats?.active_session ? (
-          <div className="space-y-3">
-            <button
-              onClick={() => {
-                const resumeTab = localStorage.getItem('resume_tab') || 'analysis';
-                setActiveTab(resumeTab);
-              }}
-              className="w-full flex items-center gap-3 p-3 bg-green-50 dark:bg-green-900/20 rounded-xl border border-green-200 dark:border-green-800 hover:bg-green-100 dark:hover:bg-green-900/40 transition cursor-pointer"
-            >
-              <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse-soft" />
-              <div className="flex-1 text-left">
-                <p className="font-semibold text-green-700 dark:text-green-400 text-sm">Sessão Ativa</p>
-                <p className="text-xs text-green-600 dark:text-green-500">{adminStats.session_name}</p>
-              </div>
-              <div className="text-green-600 dark:text-green-400 text-lg">→</div>
-            </button>
-            <button
-              onClick={handleDeleteSession}
-              disabled={loading}
-              className="w-full flex items-center justify-center gap-2 p-3 bg-red-50 dark:bg-red-900/20 rounded-xl border border-red-200 dark:border-red-800 hover:bg-red-100 dark:hover:bg-red-900/40 transition cursor-pointer disabled:opacity-50"
-            >
-              <Trash2 className="w-4 h-4 text-red-600 dark:text-red-400" />
-              <span className="font-semibold text-red-700 dark:text-red-400 text-sm">Remover Sessão</span>
-            </button>
-          </div>
-        ) : (
-          <div className="flex items-center gap-3 p-3 bg-gray-50 dark:bg-gray-800/50 rounded-xl">
-            <div className="w-2 h-2 bg-gray-400 rounded-full" />
-            <p className="text-sm text-gray-600 dark:text-gray-400 font-medium">Nenhuma sessão ativa</p>
-          </div>
-        )}
       </div>
     </div>
     );
@@ -590,6 +695,16 @@ function App() {
         )
     }
 
+    if (roleInfo.role === 'guest') {
+      return <LoginPage onLogin={(data) => {
+        setTgUser({ id: data.id ?? 0, first_name: data.name })
+        if (data.role === 'deliverer') {
+          setActiveTab('dashboard')
+        }
+        fetchUserData(data.id ?? 0)
+      }} />
+    }
+
     if (activeTab === 'dashboard') {
         if (roleInfo.role === 'admin') return renderAdminDashboard()
         if (roleInfo.role === 'deliverer') return renderDelivererDashboard()
@@ -716,6 +831,10 @@ function App() {
       )
     }
     
+    if (activeTab === 'solo') {
+        return <SoloRouteView onGoToHistory={() => setActiveTab('history')} />;
+    }
+
     if (activeTab === 'team') {
         return <TeamView />;
     }
@@ -790,6 +909,7 @@ function App() {
             <nav className="flex-1 overflow-y-auto py-6 px-4 space-y-1">
               {[
                 { id: 'dashboard', icon: <LayoutDashboard size={20} />, label: 'Dashboard' },
+                { id: 'solo', icon: <Zap size={20} />, label: 'Rota Rápida' },
                 { id: 'analysis', icon: <Sparkles size={20} />, label: 'Roteirização' },
                 { id: 'heatmap', icon: <TrendingUp size={20} />, label: 'Cérebro Geográfico' },
                 { id: 'separation', icon: <Navigation size={20} />, label: 'Separação' },
@@ -814,7 +934,8 @@ function App() {
             </nav>
 
             {/* Sidebar Footer */}
-            <div className="p-4 border-t border-gray-200 dark:border-gray-800 space-y-3">
+            <div className="p-4 border-t border-gray-200 dark:border-gray-800 space-y-2.5">
+              <PwaControls showPush={roleInfo.role !== 'guest' && roleInfo.role !== 'loading'} compact />
               <button 
                 onClick={toggleDarkMode}
                 className="w-full px-4 py-2 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 flex items-center justify-center gap-2 transition-colors"
@@ -835,6 +956,14 @@ function App() {
               >
                 <RefreshCw size={16} className={loading ? 'animate-spin' : ''} /> Atualizar
               </button>
+              {roleInfo.role !== 'guest' && roleInfo.role !== 'loading' && (
+                <button
+                  onClick={handleLogout}
+                  className="w-full px-4 py-2 rounded-lg bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-950/70 flex items-center justify-center gap-2 transition-colors font-medium text-sm"
+                >
+                  <LogOut size={16} /> Sair
+                </button>
+              )}
             </div>
           </aside>
         )}
@@ -877,16 +1006,22 @@ function App() {
                       className={`${loading ? 'animate-spin text-primary-600' : 'text-gray-500 dark:text-gray-400 group-hover:text-primary-600'} transition-colors`} 
                     />
                   </button>
-                  {roleInfo.role === 'admin' && (
+                  {roleInfo.role !== 'guest' && roleInfo.role !== 'loading' && (
                     <button
-                      onClick={toggleForceDesktop}
-                      className="relative w-10 h-10 rounded-xl bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 flex items-center justify-center transition-all active:scale-90 group"
+                      onClick={handleLogout}
+                      title="Sair"
+                      className="relative w-10 h-10 rounded-xl bg-red-50 dark:bg-red-950/40 hover:bg-red-100 flex items-center justify-center transition-all active:scale-90 text-red-600 dark:text-red-400"
                     >
-                      <Laptop size={18} className={`${forceDesktop ? 'text-primary-600' : 'text-gray-500 dark:text-gray-400 group-hover:text-primary-600'}`} />
+                      <LogOut size={18} />
                     </button>
                   )}
                 </div>
               </div>
+              {roleInfo.role !== 'guest' && roleInfo.role !== 'loading' && (
+                <div className="px-5 pb-3">
+                  <PwaControls showPush compact />
+                </div>
+              )}
               <ProgressBar visible={loadingProgress > 0} percentage={loadingProgress} />
             </header>
           )}
@@ -960,13 +1095,19 @@ function App() {
           <div className="max-w-lg mx-auto">
             <div className="flex justify-around items-center h-16 px-2">
               <TabButton 
-                icon={<LayoutDashboard size={22} />} 
+                icon={<LayoutDashboard size={20} />} 
                 label="Início" 
                 isActive={activeTab === 'dashboard'} 
                 onClick={() => setActiveTab('dashboard')} 
               />
               <TabButton 
-                icon={<Sparkles size={22} />} 
+                icon={<Zap size={20} />} 
+                label="Rápida" 
+                isActive={activeTab === 'solo'} 
+                onClick={() => setActiveTab('solo')} 
+              />
+              <TabButton 
+                icon={<Sparkles size={20} />} 
                 label="Análise" 
                 isActive={activeTab === 'analysis'} 
                 onClick={() => setActiveTab('analysis')} 

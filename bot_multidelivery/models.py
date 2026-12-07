@@ -117,6 +117,8 @@ class Deliverer:
     """Entregador com capacidade e configurações"""
     telegram_id: int
     name: str
+    whatsapp_phone: Optional[str] = None
+    pin_hash: Optional[str] = None
     is_partner: bool = False
     max_capacity: int = 50
     is_active: bool = True

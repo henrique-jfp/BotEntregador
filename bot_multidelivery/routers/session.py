@@ -135,6 +135,7 @@ async def get_session_state():
                 "percentage_load": round(len(r.optimized_order or []) / (sum(len(route.optimized_order or []) for route in session.routes) or 1) * 100),
             }
             for r in session.routes
+            if r.status != "completed"
         ],
         "assignments": {
             r.id: r.assigned_to_telegram_id
@@ -165,6 +166,7 @@ async def get_routes_status():
             "pending": r.pending_count
         }
         for r in routes
+        if r.status != "completed"
     ]
 
 @router.get("/{session_id}/resume")

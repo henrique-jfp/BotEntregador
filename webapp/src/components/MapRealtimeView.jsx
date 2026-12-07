@@ -264,7 +264,11 @@ export default function MapRealtimeView({ sessionId }) {
                 const url = body.url || (body.token ? `/deliverer/public/${body.token}` : null);
                 if (url) {
                   try { await navigator.clipboard.writeText(url); } catch(e) {}
-                  alert('Link gerado e copiado: ' + url);
+                  if (body.whatsapp_url && confirm('Link gerado. Deseja abrir o WhatsApp com a mensagem pronta?')) {
+                    window.open(body.whatsapp_url, '_blank', 'noopener,noreferrer');
+                  } else {
+                    alert('Link gerado e copiado: ' + url);
+                  }
                 } else {
                   alert('Link gerado: ' + JSON.stringify(body));
                 }

@@ -44,7 +44,7 @@ export const fetchWithAuth = async (url, options = {}) => {
     fullUrl = cleanUrl.startsWith('/api') ? cleanUrl : `/api${cleanUrl}`;
   }
 
-  return fetch(fullUrl, { ...options, headers });
+  return fetch(fullUrl, { ...options, headers, credentials: 'include' });
 };
 
 // Conveniência: fetch que já garante parsing JSON e erros legíveis

@@ -54,11 +54,26 @@ class Route:
     
     @property
     def pending_count(self) -> int:
-        return self.total_packages - self.delivered_count
+        return sum(
+            1 for point in self.optimized_order
+            if getattr(point, "status", "pending")
+            not in {"delivered", "failed", "returned"}
+        )
+
+    @property
+    def resolved_count(self) -> int:
+        return self.total_packages - self.pending_count
+
+    @property
+    def failed_count(self) -> int:
+        return sum(
+            1 for point in self.optimized_order
+            if getattr(point, "status", "pending") in {"failed", "returned"}
+        )
     
     @property
     def completion_rate(self) -> float:
-        return (self.delivered_count / self.total_packages * 100) if self.total_packages > 0 else 0
+        return (self.resolved_count / self.total_packages * 100) if self.total_packages > 0 else 0
 
     @property
     def total_distance_km(self) -> float:
@@ -350,7 +365,11 @@ class SessionManager:
         """Define rotas divididas"""
         session = self.get_session(session_id) if session_id else self.get_current_session()
         if session:
-            session.routes = routes
+            completed_routes = [
+                route for route in session.routes
+                if route.status == RouteStatus.COMPLETED
+            ]
+            session.routes = completed_routes + routes
             self._auto_save(session)
     
     def finalize_session(self, session_id: Optional[str] = None):

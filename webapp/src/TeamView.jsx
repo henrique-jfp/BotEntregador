@@ -7,7 +7,10 @@ export default function TeamView() {
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [showMemberModal, setShowMemberModal] = useState(null);
-  const [newMember, setNewMember] = useState({ name: '', telegram_id: '', is_partner: false });
+  const [newMember, setNewMember] = useState({ name: '', whatsapp_phone: '', pin: '', is_partner: false });
+  const [editPin, setEditPin] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
   const [pendingTransfers, setPendingTransfers] = useState([]);
 
   // Fetch Team
@@ -27,22 +30,47 @@ export default function TeamView() {
 
   const handleAdd = async (e) => {
     e.preventDefault();
-    if (!newMember.name || !newMember.telegram_id) return;
+    if (!newMember.name || !newMember.whatsapp_phone) return;
 
     const res = await fetchSafe('/admin/team', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        ...newMember,
-        telegram_id: parseInt(newMember.telegram_id)
+        name: newMember.name,
+        whatsapp_phone: newMember.whatsapp_phone,
+        pin: newMember.pin || null,
+        is_partner: newMember.is_partner
       })
     });
     if (res.ok) {
       setShowModal(false);
-      setNewMember({ name: '', telegram_id: '', is_partner: false });
+      setNewMember({ name: '', whatsapp_phone: '', pin: '', is_partner: false });
       refreshTeam();
     } else {
-      alert(res.error || "Erro ao adicionar member");
+      alert(res.error || "Erro ao adicionar entregador");
+    }
+  };
+
+  const handleUpdateMemberAccess = async (e) => {
+    e.preventDefault();
+    if (!showMemberModal) return;
+    setSavingEdit(true);
+    const res = await fetchSafe(`/admin/team/${showMemberModal.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        whatsapp_phone: editPhone || undefined,
+        pin: editPin || undefined,
+      })
+    });
+    setSavingEdit(false);
+    if (res.ok) {
+      alert('Acesso atualizado com sucesso!');
+      setEditPin('');
+      setShowMemberModal(null);
+      refreshTeam();
+    } else {
+      alert(res.error || 'Erro ao atualizar acesso');
     }
   };
 
@@ -57,6 +85,8 @@ export default function TeamView() {
   // Função para abrir modal do membro
   const handleMemberClick = (member) => {
     setShowMemberModal(member);
+    setEditPhone(member.whatsapp_phone || '');
+    setEditPin('');
   };
 
   return (
@@ -180,8 +210,8 @@ export default function TeamView() {
               {/* Stats Grid */}
               <div className="grid grid-cols-2 gap-3">
                 <div className="bg-gray-50 dark:bg-gray-800 p-4 rounded-xl">
-                  <p className="text-xs text-gray-500 dark:text-gray-400 uppercase font-medium mb-1">Telegram ID</p>
-                  <p className="font-mono font-bold text-gray-900 dark:text-white">{showMemberModal.id}</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 uppercase font-medium mb-1">WhatsApp</p>
+                  <p className="font-mono font-bold text-gray-900 dark:text-white">{showMemberModal.whatsapp_phone || 'Não cadastrado'}</p>
                 </div>
                 <div className="bg-gray-50 dark:bg-gray-800 p-4 rounded-xl">
                   <p className="text-xs text-gray-500 dark:text-gray-400 uppercase font-medium mb-1">Entregas</p>
@@ -189,14 +219,49 @@ export default function TeamView() {
                 </div>
               </div>
               
+              {/* Acesso PWA (Telefone + PIN) */}
+              <form onSubmit={handleUpdateMemberAccess} className="space-y-3 bg-gray-50 dark:bg-gray-800/70 p-4 rounded-xl">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-bold uppercase text-gray-600 dark:text-gray-300">Acesso no App (PWA)</p>
+                  <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${showMemberModal.has_pin ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' : 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300'}`}>
+                    {showMemberModal.has_pin ? 'PIN configurado' : 'Sem PIN'}
+                  </span>
+                </div>
+                <input
+                  type="tel"
+                  className="input-premium"
+                  placeholder="Telefone com DDD (Ex: 21999999999)"
+                  value={editPhone}
+                  onChange={e => setEditPhone(e.target.value)}
+                />
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={8}
+                  className="input-premium tracking-widest"
+                  placeholder="Novo PIN (4 a 8 dígitos)"
+                  value={editPin}
+                  onChange={e => setEditPin(e.target.value.replace(/\D/g, ''))}
+                />
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="w-full btn-primary text-sm"
+                >
+                  {savingEdit ? 'Salvando...' : 'Salvar Telefone / PIN'}
+                </button>
+              </form>
+
               {/* Ações */}
               <div className="space-y-2 pt-2">
-                <button 
-                  onClick={() => window.open(`https://t.me/${showMemberModal.id}`, '_blank')}
-                  className="w-full btn-primary flex items-center justify-center gap-2"
-                >
-                  <Phone size={18} /> Contatar no Telegram
-                </button>
+                {showMemberModal.whatsapp_phone && (
+                  <button 
+                    onClick={() => window.open(`https://wa.me/${showMemberModal.whatsapp_phone.replace(/\D/g, '')}`, '_blank')}
+                    className="w-full btn-ghost border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 flex items-center justify-center gap-2"
+                  >
+                    <Phone size={18} /> Contatar no WhatsApp
+                  </button>
+                )}
                 <button 
                   onClick={() => handleRemove(showMemberModal.id)}
                   className="w-full btn-danger-outline flex items-center justify-center gap-2"
@@ -228,16 +293,30 @@ export default function TeamView() {
               </div>
               
               <div>
-                <label className="block text-sm text-gray-500 dark:text-gray-400 mb-1 font-medium">Telegram ID</label>
+                <label className="block text-sm text-gray-500 dark:text-gray-400 mb-1 font-medium">WhatsApp do entregador</label>
                 <input 
-                  type="number" 
+                  type="tel"
                   required
                   className="input-premium"
-                  placeholder="Ex: 123456789"
-                  value={newMember.telegram_id}
-                  onChange={e => setNewMember({...newMember, telegram_id: e.target.value})}
+                  placeholder="Ex: 5521999999999"
+                  value={newMember.whatsapp_phone}
+                  onChange={e => setNewMember({...newMember, whatsapp_phone: e.target.value})}
                 />
-                <p className="text-[10px] text-gray-400 mt-1">Peça pro entregador enviar /id para o bot.</p>
+                <p className="text-[10px] text-gray-400 mt-1">Informe o número com DDD (usado no login do app).</p>
+              </div>
+
+              <div>
+                <label className="block text-sm text-gray-500 dark:text-gray-400 mb-1 font-medium">PIN de acesso (4 a 8 dígitos)</label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={8}
+                  required
+                  className="input-premium tracking-widest"
+                  placeholder="Ex: 1234"
+                  value={newMember.pin}
+                  onChange={e => setNewMember({...newMember, pin: e.target.value.replace(/\D/g, '')})}
+                />
               </div>
 
               <div className="flex items-center gap-3 pt-2 p-3 bg-gray-50 dark:bg-gray-800 rounded-xl">

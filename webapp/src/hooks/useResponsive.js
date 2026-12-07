@@ -21,9 +21,9 @@ export function useResponsive() {
 
   const [deviceType, setDeviceType] = useState(() => {
     if (typeof window === 'undefined') return 'mobile';
-    // Developer override: force desktop layout when localStorage.forceDesktop === '1'
+    // Limpa qualquer flag antiga de forceDesktop para não travar celulares em modo desktop
     try {
-      if (localStorage.getItem('forceDesktop') === '1') return 'desktop';
+      localStorage.removeItem('forceDesktop');
     } catch (e) {}
     const w = window.innerWidth;
     if (w < 768) return 'mobile';
@@ -38,17 +38,7 @@ export function useResponsive() {
       
       setScreenSize({ width: w, height: h });
 
-      // Allow developer override to force desktop layout (useful when embedded)
-      let forcedDesktop = false;
-      try {
-        forcedDesktop = localStorage.getItem('forceDesktop') === '1';
-      } catch (e) {
-        forcedDesktop = false;
-      }
-
-      if (forcedDesktop) {
-        setDeviceType('desktop');
-      } else if (w < 768) {
+      if (w < 768) {
         setDeviceType('mobile');
       } else if (w < 1024) {
         setDeviceType('tablet');
