@@ -53,11 +53,5 @@ scikit-learn>=1.3.0
 alembic==1.13.1  # Database migrations
 python-multipart>=0.0.9
 
-# Mapas Estáticos para Telegram
-folium==0.14.0  # Geração de mapas interativos/estáticos
-
 # TSP Optimization (Traveling Salesman Problem)
 ortools==9.8.3296  # Google OR-Tools para otimização de rotas
-
-# Seleniums para geração de mapas estáticos em PNG
-selenium==4.15.2  # Browser automation para screenshot de mapas
