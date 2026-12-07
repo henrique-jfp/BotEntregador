@@ -1,13 +1,13 @@
 {
   "id": "/",
-  "name": "Bot Entregador - Gestão de Entregas",
-  "short_name": "BotEntregador",
-  "description": "Sistema inteligente de gestão de entregas e rotas em tempo real",
+  "name": "Despachaí - Gestão de Entregas e Rotas",
+  "short_name": "Despachaí",
+  "description": "Plataforma web/PWA de inteligência logística, roteirização rápida, divisão de romaneios e acompanhamento de entregas em tempo real",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#0f172a",
-  "theme_color": "#4f46e5",
+  "background_color": "#0F172A",
+  "theme_color": "#10B981",
   "orientation": "portrait-primary",
   "lang": "pt-BR",
   "icons": [

@@ -1,12 +1,14 @@
+// Paleta de sub-rotas/clusters "Radar Urbano" (Despachaí)
+// Alto contraste em mapas claros e escuros, evitando vermelho puro (reservado para falhas/erros)
 export const ROUTE_COLORS = [
-  { id: 'blue', hex: '#3B82F6', label: 'Azul' },
-  { id: 'green', hex: '#10B981', label: 'Verde' },
-  { id: 'yellow', hex: '#F59E0B', label: 'Amarelo' },
-  { id: 'red', hex: '#EF4444', label: 'Vermelho' },
-  { id: 'purple', hex: '#8B5CF6', label: 'Roxo' },
-  { id: 'orange', hex: '#F97316', label: 'Laranja' },
-  { id: 'pink', hex: '#EC4899', label: 'Rosa' },
-  { id: 'teal', hex: '#14B8A6', label: 'Turquesa' },
+  { id: 'emerald', hex: '#10B981', label: 'Esmeralda' },
+  { id: 'cyan', hex: '#06B6D4', label: 'Ciano' },
+  { id: 'violet', hex: '#8B5CF6', label: 'Violeta' },
+  { id: 'amber', hex: '#F59E0B', label: 'Âmbar' },
+  { id: 'sky', hex: '#38BDF8', label: 'Azul Céu' },
+  { id: 'pink', hex: '#EC4899', label: 'Magenta' },
+  { id: 'orange', hex: '#FB923C', label: 'Laranja' },
+  { id: 'indigo', hex: '#818CF8', label: 'Índigo' },
 ];
 
 export const normalizeRouteColor = (color) => {

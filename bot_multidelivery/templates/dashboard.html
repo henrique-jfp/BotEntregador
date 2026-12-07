@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Dashboard Financeiro - BotEntregador</title>
+    <title>Despachaí — Dashboard Financeiro</title>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
     <style>
         * {
@@ -13,8 +13,9 @@
         }
         
         body {
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            font-family: 'Inter', 'Segoe UI', system-ui, sans-serif;
+            background: #0F172A;
+            color: #F8FAFC;
             min-height: 100vh;
             padding: 20px;
         }
@@ -25,23 +26,24 @@
         }
         
         header {
-            background: white;
+            background: #1E293B;
+            border: 1px solid #334155;
             padding: 30px;
-            border-radius: 15px;
-            box-shadow: 0 10px 30px rgba(0,0,0,0.2);
+            border-radius: 16px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.35);
             margin-bottom: 30px;
             text-align: center;
         }
         
         h1 {
-            color: #333;
-            font-size: 2.5em;
+            color: #F8FAFC;
+            font-size: 2.3em;
             margin-bottom: 10px;
         }
         
         .subtitle {
-            color: #666;
-            font-size: 1.2em;
+            color: #94A3B8;
+            font-size: 1.1em;
         }
         
         .stats-grid {
@@ -52,21 +54,22 @@
         }
         
         .stat-card {
-            background: white;
+            background: #1E293B;
+            border: 1px solid #334155;
             padding: 25px;
-            border-radius: 15px;
-            box-shadow: 0 5px 15px rgba(0,0,0,0.1);
+            border-radius: 16px;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.2);
             transition: transform 0.3s ease;
         }
         
         .stat-card:hover {
-            transform: translateY(-5px);
-            box-shadow: 0 10px 25px rgba(0,0,0,0.15);
+            transform: translateY(-4px);
+            border-color: #10B981;
         }
         
         .stat-label {
-            font-size: 0.9em;
-            color: #666;
+            font-size: 0.85em;
+            color: #94A3B8;
             text-transform: uppercase;
             letter-spacing: 1px;
             margin-bottom: 10px;
@@ -75,7 +78,8 @@
         .stat-value {
             font-size: 2.2em;
             font-weight: bold;
-            color: #333;
+            color: #F8FAFC;
+            font-variant-numeric: tabular-nums;
         }
         
         .stat-change {
@@ -84,7 +88,7 @@
         }
         
         .positive {
-            color: #10b981;
+            color: #10B981;
         }
         
         .negative {
@@ -99,15 +103,16 @@
         }
         
         .chart-card {
-            background: white;
+            background: #1E293B;
+            border: 1px solid #334155;
             padding: 25px;
-            border-radius: 15px;
-            box-shadow: 0 5px 15px rgba(0,0,0,0.1);
+            border-radius: 16px;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.2);
         }
         
         .chart-title {
             font-size: 1.3em;
-            color: #333;
+            color: #F8FAFC;
             margin-bottom: 20px;
             font-weight: 600;
         }

@@ -1,30 +1,37 @@
-# 🎨 PALETA DE CORES PARA ENTREGADORES
-# Cores usadas nos mapas, adesivos e separação
+# 🎨 PALETA DE CORES PARA SUB-ROTAS E CLUSTERS — DESPACHAÍ ("RADAR URBANO")
+# Cores de alto contraste em mapas claros e escuros (sem vermelho puro, reservado para erros/falhas)
 DELIVERER_COLORS = [
-    '#3B82F6',  # Azul
-    '#10B981',  # Verde
-    '#F59E0B',  # Amarelo
-    '#EF4444',  # Vermelho
-    '#8B5CF6',  # Roxo
-    '#F97316',  # Laranja
-    '#EC4899',  # Rosa
-    '#14B8A6',  # Turquesa
+    '#10B981',  # Esmeralda (Primária Despachaí)
+    '#06B6D4',  # Ciano
+    '#8B5CF6',  # Violeta
+    '#F59E0B',  # Âmbar
+    '#38BDF8',  # Azul Céu
+    '#EC4899',  # Magenta
+    '#FB923C',  # Laranja
+    '#818CF8',  # Índigo
 ]
 
 COLOR_NAMES = {
+    '#10B981': '🟢 ESMERALDA',
+    '#06B6D4': '💎 CIANO',
+    '#8B5CF6': '🟣 VIOLETA',
+    '#F59E0B': '🟡 ÂMBAR',
+    '#38BDF8': '🔵 AZUL CÉU',
+    '#EC4899': '🌸 MAGENTA',
+    '#FB923C': '🟠 LARANJA',
+    '#818CF8': '🔷 ÍNDIGO',
+    # Compatibilidade com rotas salvas anteriormente
     '#3B82F6': '🔵 AZUL',
-    '#10B981': '🟢 VERDE',
-    '#F59E0B': '🟡 AMARELO',
     '#EF4444': '🔴 VERMELHO',
-    '#8B5CF6': '🟣 ROXO',
     '#F97316': '🟠 LARANJA',
-    '#EC4899': '🌸 ROSA',
     '#14B8A6': '💎 TURQUESA',
 }
 
+
 def get_color_for_index(idx: int) -> str:
-    """Retorna cor baseada no índice do entregador"""
+    """Retorna cor baseada no índice da sub-rota/entregador"""
     return DELIVERER_COLORS[idx % len(DELIVERER_COLORS)]
+
 
 def get_color_name(hex_color: str) -> str:
     """Retorna nome amigável da cor"""

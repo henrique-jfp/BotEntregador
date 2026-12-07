@@ -1,18 +1,18 @@
-# Bot Entregador
+# Despachaí
 
-> Plataforma PWA de gestão logística para roteirização rápida (modo solo), importação e divisão de romaneios em subrotas, execução direta pelo celular, acompanhamento em tempo real e inteligência geográfica por bairro.
+> Plataforma PWA de inteligência logística e roteirização — modo solo (Rota Rápida), importação e divisão de romaneios em subrotas, execução direta pelo celular, acompanhamento em tempo real e inteligência geográfica por bairro.
 
-[![Status](https://img.shields.io/badge/status-em%20produção-brightgreen)](https://entregas.henriquedejesus.dev)
+[![Status](https://img.shields.io/badge/status-em%20produção-10B981)](https://entregas.henriquedejesus.dev)
 [![Backend](https://img.shields.io/badge/backend-FastAPI-009688)](https://fastapi.tiangolo.com/)
 [![Frontend](https://img.shields.io/badge/frontend-React%20%2B%20Vite%20PWA-61dafb)](https://react.dev/)
 [![Banco](https://img.shields.io/badge/banco-PostgreSQL-336791)](https://www.postgresql.org/)
-[![Deploy](https://img.shields.io/badge/deploy-pvserver%20%2B%20Cloudflare-orange)](https://entregas.henriquedejesus.dev)
+[![Deploy](https://img.shields.io/badge/deploy-pvserver%20%2B%20Cloudflare-F59E0B)](https://entregas.henriquedejesus.dev)
 
 ---
 
 ## Visão geral
 
-O **Bot Entregador** funciona 100% como um **PWA instalável no celular e no desktop** (sem dependência de Telegram), oferecendo dois fluxos principais totalmente integrados ao **Dashboard**, **Histórico Unificado** e **Cérebro Geográfico**:
+O **Despachaí** funciona 100% como um **PWA instalável no celular e no desktop** com identidade visual **Radar Urbano** (alto contraste sob luz solar na rua e conforto em modo escuro), oferecendo dois fluxos principais totalmente integrados ao **Dashboard**, **Histórico Unificado** e **Cérebro Geográfico**:
 
 ### 1. Rota Rápida (Modo Solo — estilo Zeo / Circuit)
 Ideal para montar e executar uma rota avulsa em segundos:

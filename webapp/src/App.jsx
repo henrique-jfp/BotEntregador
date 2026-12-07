@@ -649,18 +649,18 @@ function App() {
     // Tela de Loading Inicial - SPLASH SCREEN PREMIUM
     if (roleInfo.role === 'loading') {
         return (
-            <div className="h-full w-full flex flex-col items-center justify-center bg-gradient-to-br from-gray-50 via-white to-gray-50 dark:from-gray-950 dark:via-gray-900 dark:to-gray-950">
+            <div className="h-full w-full flex flex-col items-center justify-center bg-slate-50 dark:bg-[#0F172A]">
               {/* Logo Grande */}
               <div className="mb-8 animate-fade-in">
-                <div className="w-24 h-24 rounded-2xl shadow-2xl shadow-primary-500/30 overflow-hidden border-4 border-white dark:border-gray-800 mx-auto">
-                  <img src="/logoMiniApp.jpg" alt="Bot Entregador" className="w-full h-full object-cover" />
+                <div className="w-24 h-24 rounded-2xl shadow-2xl shadow-emerald-500/30 overflow-hidden border-2 border-[#10B981]/60 mx-auto">
+                  <img src="/icon-192.png" alt="Despachaí" className="w-full h-full object-cover" />
                 </div>
               </div>
 
               {/* Título */}
               <div className="text-center mb-12 animate-slide-up">
-                <h1 className="text-4xl font-black text-gray-900 dark:text-white mb-2">Bot Entregador</h1>
-                <p className="text-sm font-medium text-gray-600 dark:text-gray-400">Sistema de Rotas Inteligente</p>
+                <h1 className="text-4xl font-black text-slate-900 dark:text-[#F8FAFC] mb-2">Despachaí</h1>
+                <p className="text-sm font-medium text-slate-600 dark:text-[#94A3B8]">Inteligência Logística & Roteirização</p>
               </div>
 
               {/* Loading Animation */}
@@ -888,19 +888,19 @@ function App() {
         
         {/* DESKTOP SIDEBAR */}
         {responsive.isDesktop && (
-          <aside className="w-64 bg-white dark:bg-gray-900 border-r border-gray-200 dark:border-gray-800 flex flex-col shadow-lg">
+          <aside className="w-64 bg-white dark:bg-[#1E293B] border-r border-slate-200 dark:border-[#334155] flex flex-col shadow-lg">
             {/* Header Sidebar */}
-            <div className="p-6 border-b border-gray-200 dark:border-gray-800">
-              <div className="flex items-center gap-4">
+            <div className="p-6 border-b border-slate-200 dark:border-[#334155]">
+              <div className="flex items-center gap-3.5">
                 <div className="relative">
-                  <div className="w-16 h-16 rounded-xl shadow-lg shadow-primary-500/30 overflow-hidden border-2 border-primary-500">
-                    <img src="/logoMiniApp.jpg" alt="Bot Entregador" className="w-full h-full object-cover" />
+                  <div className="w-14 h-14 rounded-xl shadow-lg shadow-emerald-500/25 overflow-hidden border-2 border-[#10B981]">
+                    <img src="/icon-192.png" alt="Despachaí" className="w-full h-full object-cover" />
                   </div>
-                  <div className="absolute -top-1 -right-1 w-3 h-3 bg-green-500 rounded-full border-2 border-white dark:border-gray-900 animate-pulse-soft" />
+                  <div className="absolute -top-1 -right-1 w-3 h-3 bg-[#10B981] rounded-full border-2 border-white dark:border-[#1E293B] animate-pulse-soft" />
                 </div>
                 <div>
-                  <h1 className="text-xl font-black text-gray-900 dark:text-white">Bot Entregador</h1>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">Sistema de Rotas IA</p>
+                  <h1 className="text-xl font-black text-slate-900 dark:text-[#F8FAFC] tracking-tight">Despachaí</h1>
+                  <p className="text-xs text-slate-500 dark:text-[#94A3B8]">Radar Urbano IA</p>
                 </div>
               </div>
             </div>
@@ -976,14 +976,14 @@ function App() {
               <div className="px-5 py-4 flex justify-between items-center">
                 <div className="flex items-center gap-3">
                   <div className="relative">
-                    <div className="w-12 h-12 rounded-xl shadow-lg shadow-primary-500/30 overflow-hidden flex-shrink-0 border-2 border-white dark:border-gray-700">
-                      <img src="/logoMiniApp.jpg" alt="Bot Entregador" className="w-full h-full object-cover" />
+                    <div className="w-12 h-12 rounded-xl shadow-lg shadow-emerald-500/25 overflow-hidden flex-shrink-0 border-2 border-[#10B981]/60">
+                      <img src="/icon-192.png" alt="Despachaí" className="w-full h-full object-cover" />
                     </div>
-                    <div className="absolute -top-1 -right-1 w-3 h-3 bg-green-500 rounded-full border-2 border-white dark:border-gray-900 animate-pulse-soft" />
+                    <div className="absolute -top-1 -right-1 w-3 h-3 bg-[#10B981] rounded-full border-2 border-white dark:border-[#1E293B] animate-pulse-soft" />
                   </div>
                   <div>
-                    <h1 className="text-lg font-black text-gray-900 dark:text-white leading-none">Bot Entregador</h1>
-                    <p className="text-[10px] text-gray-500 dark:text-gray-400 font-medium">Sistema de Rotas</p>
+                    <h1 className="text-lg font-black text-slate-900 dark:text-[#F8FAFC] leading-none">Despachaí</h1>
+                    <p className="text-[10px] text-slate-500 dark:text-[#94A3B8] font-medium">Inteligência Logística</p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1032,14 +1032,14 @@ function App() {
               <div className="px-6 py-4 flex justify-between items-center">
                 <div className="flex items-center gap-3">
                   <div className="relative">
-                    <div className="w-14 h-14 rounded-xl shadow-lg shadow-primary-500/30 overflow-hidden flex-shrink-0 border-2 border-white dark:border-gray-700">
-                      <img src="/logoMiniApp.jpg" alt="Bot Entregador" className="w-full h-full object-cover" />
+                    <div className="w-14 h-14 rounded-xl shadow-lg shadow-emerald-500/25 overflow-hidden flex-shrink-0 border-2 border-[#10B981]/60">
+                      <img src="/icon-192.png" alt="Despachaí" className="w-full h-full object-cover" />
                     </div>
-                    <div className="absolute -top-1 -right-1 w-3 h-3 bg-green-500 rounded-full border-2 border-white dark:border-gray-900 animate-pulse-soft" />
+                    <div className="absolute -top-1 -right-1 w-3 h-3 bg-[#10B981] rounded-full border-2 border-white dark:border-[#1E293B] animate-pulse-soft" />
                   </div>
                   <div>
-                    <h1 className="text-xl font-black text-gray-900 dark:text-white leading-none">Bot Entregador</h1>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 font-medium">Sistema de Rotas</p>
+                    <h1 className="text-xl font-black text-slate-900 dark:text-[#F8FAFC] leading-none">Despachaí</h1>
+                    <p className="text-xs text-slate-500 dark:text-[#94A3B8] font-medium">Inteligência Logística</p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2">

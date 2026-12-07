@@ -1,47 +1,34 @@
-# 📱 Manual do Usuário - Bot Entregador v2.0
+# 📱 Manual do Usuário — Despachaí v3.0
 
-**Sistema Inteligente de Gerenciamento de Entregas com IA e Rastreamento em Tempo Real**
+**Plataforma PWA de Inteligência Logística, Roteirização e Gestão de Entregas**
 
-> Versão Final | Pronto para Produção | Janeiro 2026
-
----
-
-## 🎯 O que é o Bot Entregador?
-
-Sistema enterprise-grade que automatiza **100% do fluxo logístico**:
-
-1. 📦 **Importar romaneios** (PDF, CSV, Excel)
-2. 🧠 **Dividir em rotas** com clustering geográfico IA
-3. 👤 **Atribuir entregadores** com 1 clique
-4. 📍 **Rastrear em tempo real** com GPS
-5. 💰 **Calcular financeiro** automaticamente
-6. 📊 **Gerar relatórios** instantaneamente
+> Identidade Visual: Radar Urbano | PWA Instalável | 2026
 
 ---
 
-## 🚀 Como Acessar
+## 🎯 O que é o Despachaí?
+
+Plataforma web/PWA completa que automatiza o fluxo logístico de ponta a ponta:
+
+1. ⚡ **Rota Rápida (Modo Solo):** entrada por voz, autocomplete estilo Maps, seleção de Bike ou Carro (OSRM + OR-Tools), cronômetro real e execução passo a passo.
+2. 📦 **Romaneios & Subrotas:** importe planilhas (Shopee/Excel, CSV, PDF com OCR ou texto), dê um nome à rota (ex.: *Rota Shopee*) e divida em subrotas (*Rota 1, 2, 3, 4...*) no modo automático ou manual.
+3. ▶️ **Execução Direta pelo Admin ou Equipe:** execute cada subrota diretamente no celular ou delegue opcionalmente para entregadores com acesso via Telefone + PIN ou link temporário no WhatsApp.
+4. 🧠 **Cérebro Geográfico:** acompanhe o desempenho real nos 18 bairros da Zona Sul do RJ (unificando Romaneio e Rota Rápida).
+5. 💰 **Fechamento Financeiro Simplificado:** ao concluir a rota, informe valor recebido e custo para salvar o saldo líquido automaticamente no Histórico Unificado.
 
 ---
 
 ## 🚀 Como Acessar
 
-### Para Admin
-1. Abra a conversa com o Bot no Telegram
-2. Digite `/start`
-3. Clique no botão **"Abrir o sistema"**
-4. O Mini App abrirá com acesso completo
+### Para Administrador
+1. Acesse **https://entregas.henriquedejesus.dev** no Chrome (celular ou computador).
+2. Selecione a aba **Administrador** e entre com seu usuário e senha.
+3. (Opcional) Clique em **Instalar Despachaí** para adicionar o ícone na tela inicial do celular.
 
-### Para Entregador (Normal)
-1. Abra a conversa com o Bot no Telegram
-2. Digite `/start`
-3. Clique no botão **"🗺️ Minha Rota do Dia"**
-4. Você verá apenas sua rota atribuída
-
-### Para Entregador (Sócio/Partner)
-1. Digite `/start`
-2. Você verá 2 botões:
-   - **"🗺️ Minha Rota do Dia"** - Ver sua rota
-   - **"📊 Dashboard Sócio"** - Acessar painel gerencial
+### Para Entregador
+1. Acesse **https://entregas.henriquedejesus.dev** (ou o link temporário enviado pelo WhatsApp).
+2. Na aba **Entregador**, faça login com seu **Telefone (DDD + número)** e **PIN** cadastrado pelo administrador.
+3. Ative as **Notificações Push** para receber alertas de novas rotas diretamente no celular.
 
 ### Comandos Disponíveis
 - `/start` - Menu inicial

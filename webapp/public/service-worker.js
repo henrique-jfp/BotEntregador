@@ -4,8 +4,8 @@
  */
 
 // Bump this version to force clients to refresh cached assets on next load
-const CACHE_VERSION = 'v2.0.6-romaneio-pro';
-const CACHE_NAME = `bot-entregador-${CACHE_VERSION}`;
+const CACHE_VERSION = 'v3.0.0-despachai';
+const CACHE_NAME = `despachai-${CACHE_VERSION}`;
 
 // Recursos estáticos para cache (sempre disponíveis offline)
 const STATIC_CACHE = [
@@ -298,10 +298,10 @@ self.addEventListener('push', (event) => {
   }
 
   const options = {
-    body: data.body || 'Nova atualização no Bot Entregador',
+    body: data.body || 'Nova atualização no Despachaí',
     icon: '/icon-192.png',
     badge: '/icon-192.png',
-    tag: data.tag || 'botentregador-notification',
+    tag: data.tag || 'despachai-notification',
     renotify: true,
     vibrate: [200, 100, 200],
     data: {
@@ -311,7 +311,7 @@ self.addEventListener('push', (event) => {
   };
 
   event.waitUntil(
-    self.registration.showNotification(data.title || 'Bot Entregador', options)
+    self.registration.showNotification(data.title || 'Despachaí', options)
   );
 });
 

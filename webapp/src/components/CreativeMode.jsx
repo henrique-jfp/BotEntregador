@@ -685,7 +685,7 @@ export default function CreativeMode({ sessionId, sessionBase, onSaved, initialB
         <div className="p-4 border-t border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
            <div className="mb-2 text-center">
                <p className="text-[10px] text-blue-500 font-bold flex items-center justify-center gap-1">
-                   <Navigation2 size={10}/> O Bot irá sequenciar as entregas automaticamente
+                   <Navigation2 size={10}/> O Despachaí irá sequenciar as entregas automaticamente
                </p>
            </div>
            <button 

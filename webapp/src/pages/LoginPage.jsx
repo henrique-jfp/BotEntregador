@@ -40,30 +40,30 @@ export default function LoginPage({ onLogin }) {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-950 via-indigo-950 to-slate-900 px-4 py-8">
-      <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-gray-900 p-7 shadow-2xl border border-white/10">
+    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-[#0F172A] via-[#1E293B] to-[#0F172A] px-4 py-8">
+      <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#1E293B] p-7 shadow-2xl border border-slate-200 dark:border-[#334155]">
         {/* Logo + Título */}
         <div className="flex flex-col items-center text-center mb-6">
           <img
             src="/icon-192.png"
-            alt="Bot Entregador"
-            className="w-16 h-16 rounded-2xl shadow-lg mb-3 border-2 border-indigo-500/40 object-cover"
+            alt="Despachaí"
+            className="w-20 h-20 rounded-2xl shadow-lg shadow-emerald-500/20 mb-3 border-2 border-[#10B981]/50 object-cover"
           />
-          <h1 className="text-2xl font-black text-gray-900 dark:text-white">Bot Entregador</h1>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-            Acesse sua conta para ver rotas e entregas
+          <h1 className="text-2xl font-black text-slate-900 dark:text-[#F8FAFC] tracking-tight">Despachaí</h1>
+          <p className="mt-1 text-xs text-slate-500 dark:text-[#94A3B8]">
+            Inteligência logística e roteirização em tempo real
           </p>
         </div>
 
         {/* Seletor de Perfil */}
-        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-gray-100 dark:bg-gray-800 mb-5">
+        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-[#0F172A] mb-5 border border-slate-200/70 dark:border-[#334155]">
           <button
             type="button"
             onClick={() => { setMode('deliverer'); setError('') }}
             className={`flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold transition ${
               mode === 'deliverer'
-                ? 'bg-white dark:bg-gray-900 text-indigo-600 dark:text-indigo-400 shadow-sm'
-                : 'text-gray-500 dark:text-gray-400 hover:text-gray-700'
+                ? 'bg-white dark:bg-[#1E293B] text-emerald-600 dark:text-[#10B981] shadow-sm'
+                : 'text-slate-500 dark:text-[#94A3B8] hover:text-slate-700 dark:hover:text-white'
             }`}
           >
             <Truck size={15} />
@@ -74,8 +74,8 @@ export default function LoginPage({ onLogin }) {
             onClick={() => { setMode('admin'); setError('') }}
             className={`flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold transition ${
               mode === 'admin'
-                ? 'bg-white dark:bg-gray-900 text-indigo-600 dark:text-indigo-400 shadow-sm'
-                : 'text-gray-500 dark:text-gray-400 hover:text-gray-700'
+                ? 'bg-white dark:bg-[#1E293B] text-emerald-600 dark:text-[#10B981] shadow-sm'
+                : 'text-slate-500 dark:text-[#94A3B8] hover:text-slate-700 dark:hover:text-white'
             }`}
           >
             <Shield size={15} />
@@ -176,10 +176,10 @@ export default function LoginPage({ onLogin }) {
           <button
             type="button"
             onClick={installApp}
-            className="mt-4 w-full flex items-center justify-center gap-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/50 py-2.5 text-xs font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 transition"
+            className="mt-4 w-full flex items-center justify-center gap-2 rounded-xl border border-emerald-300 dark:border-[#10B981]/40 bg-emerald-50 dark:bg-[#10B981]/10 py-2.5 text-xs font-bold text-emerald-700 dark:text-[#10B981] hover:bg-emerald-100 dark:hover:bg-[#10B981]/20 transition"
           >
             <Download size={15} />
-            Instalar App no dispositivo
+            Instalar Despachaí no dispositivo
           </button>
         )}
       </div>
