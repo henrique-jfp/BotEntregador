@@ -1,17 +1,17 @@
 import { useState, useEffect } from 'react'
-import { LayoutDashboard, Package, Map as MapIcon, Users, RefreshCw, Navigation, Sparkles, Zap, TrendingUp, Award, Moon, Sun, Archive, Trash2, Laptop, LogOut, Bike, Car, MapPin, Clock, Play } from 'lucide-react'
+import { LayoutDashboard, Package, Map as MapIcon, Users, RefreshCw, Navigation, Sparkles, Zap, TrendingUp, Award, Moon, Sun, Archive, Trash2, Laptop, LogOut, Bike, Car, MapPin, Clock, Play, BarChart3 } from 'lucide-react'
 import MapCircuitPremium from './pages/MapCircuitPremium.jsx'
 import MapRealtimeView from './components/MapRealtimeView'
 import TeamView from './TeamView'
-import RouteAnalysisView from './RouteAnalysisView'
+import RoteirizadorHub from './pages/RoteirizadorHub.jsx'
 import SeparationMode from './SeparationMode'
 import HistoryView from './pages/HistoryView'
+import OperationAnalyticsView from './pages/OperationAnalyticsView'
 import AnalyticsPage from './pages/AnalyticsPage'
 import HeatmapView from './HeatmapView'
 import MapsView from './pages/MapsView'
 import DelivererPublicView from './pages/DelivererPublicView'
 import DelivererRouteView from './pages/DelivererRouteView.jsx'
-import SoloRouteView from './pages/SoloRouteView.jsx'
 import LoginPage from './pages/LoginPage.jsx'
 import PwaControls from './components/PwaControls'
 import ProgressBar from './components/ProgressBar'
@@ -24,6 +24,11 @@ import { fetchWithAuth, fetchJsonWithAuth } from './api_client'
 
 function App() {
   const [activeTab, setActiveTab] = useState('dashboard')
+  const [roteirizadorInitialMode, setRoteirizadorInitialMode] = useState('rapida')
+  const openRoteirizador = (mode = 'rapida') => {
+    setRoteirizadorInitialMode(mode)
+    setActiveTab('analysis')
+  }
   const [tgUser, setTgUser] = useState(null)
   const [roleInfo, setRoleInfo] = useState({ role: 'loading' })
   const [routeInfo, setRouteInfo] = useState(null)
@@ -305,7 +310,7 @@ function App() {
                   onClick={() => handlePeriodChange(p.id)}
                   className={`px-3 py-1 rounded-xl text-xs font-bold transition ${
                     dashboardPeriod === p.id
-                      ? 'bg-white text-indigo-700 shadow-sm'
+                      ? 'bg-white text-emerald-700 shadow-sm'
                       : 'text-white/80 hover:text-white'
                   }`}
                 >
@@ -358,11 +363,11 @@ function App() {
         </div>
       </div>
 
-      {/* Rota Ativa OU Ações Rápidas (sem botão Remover Sessão) */}
+      {/* Rota Ativa OU Ações Rápidas */}
       {activeRoute ? (
         <button
           type="button"
-          onClick={() => setActiveTab(activeRoute.source === 'rapida' ? 'solo' : 'analysis')}
+          onClick={() => openRoteirizador(activeRoute.source === 'rapida' ? 'rapida' : 'automatic')}
           className="w-full card-premium p-4 border-2 border-emerald-500/40 bg-emerald-50/70 dark:bg-emerald-950/25 hover:bg-emerald-100/70 transition flex items-center justify-between gap-3 text-left"
         >
           <div className="flex items-center gap-3 min-w-0">
@@ -387,17 +392,17 @@ function App() {
         <div className="grid grid-cols-2 gap-3">
           <button
             type="button"
-            onClick={() => setActiveTab('solo')}
-            className="p-4 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-sm shadow-lg flex items-center justify-center gap-2 transition active:scale-95"
+            onClick={() => openRoteirizador('rapida')}
+            className="p-4 rounded-2xl bg-[#10B981] hover:bg-[#059669] text-[#0F172A] font-black text-sm shadow-lg flex items-center justify-center gap-2 transition active:scale-95"
           >
             <Zap size={18} /> Nova Rota Rápida
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('analysis')}
-            className="p-4 rounded-2xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 hover:border-indigo-400 text-gray-800 dark:text-white font-bold text-sm shadow-sm flex items-center justify-center gap-2 transition active:scale-95"
+            onClick={() => openRoteirizador('automatic')}
+            className="p-4 rounded-2xl bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-[#334155] hover:border-[#10B981] text-slate-800 dark:text-[#F8FAFC] font-bold text-sm shadow-sm flex items-center justify-center gap-2 transition active:scale-95"
           >
-            <Sparkles size={18} className="text-indigo-500" /> Roteirizador
+            <Sparkles size={18} className="text-[#10B981]" /> Quebrar Romaneio
           </button>
         </div>
       )}
@@ -406,24 +411,24 @@ function App() {
       <div className="card-premium p-4 space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="font-black text-sm text-gray-900 dark:text-white flex items-center gap-2">
-            <Award size={16} className="text-indigo-500" /> Métricas Acumuladas (Geral)
+            <Award size={16} className="text-emerald-500" /> Métricas Acumuladas (Geral)
           </h3>
           <span className="text-[11px] font-semibold text-gray-400">Todo o histórico</span>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-          <div className="p-3 rounded-xl bg-gray-50 dark:bg-gray-800/70">
+          <div className="p-3 rounded-xl bg-gray-50 dark:bg-[#1E293B]/70">
             <p className="text-[11px] text-gray-500 dark:text-gray-400">Entregas Concluídas</p>
             <p className="text-lg font-black text-gray-900 dark:text-white">{acc.total_delivered || 0}</p>
           </div>
-          <div className="p-3 rounded-xl bg-gray-50 dark:bg-gray-800/70">
+          <div className="p-3 rounded-xl bg-gray-50 dark:bg-[#1E293B]/70">
             <p className="text-[11px] text-gray-500 dark:text-gray-400">Taxa de Sucesso</p>
             <p className="text-lg font-black text-emerald-600 dark:text-emerald-400">{acc.success_rate || 0}%</p>
           </div>
-          <div className="p-3 rounded-xl bg-gray-50 dark:bg-gray-800/70">
+          <div className="p-3 rounded-xl bg-gray-50 dark:bg-[#1E293B]/70">
             <p className="text-[11px] text-gray-500 dark:text-gray-400">KM Acumulados</p>
-            <p className="text-lg font-black text-indigo-600 dark:text-indigo-400">{acc.total_distance_km || 0} km</p>
+            <p className="text-lg font-black text-emerald-600 dark:text-emerald-400">{acc.total_distance_km || 0} km</p>
           </div>
-          <div className="p-3 rounded-xl bg-gray-50 dark:bg-gray-800/70">
+          <div className="p-3 rounded-xl bg-gray-50 dark:bg-[#1E293B]/70">
             <p className="text-[11px] text-gray-500 dark:text-gray-400">Rotas Realizadas</p>
             <p className="text-lg font-black text-gray-900 dark:text-white">{acc.total_routes || 0}</p>
           </div>
@@ -436,12 +441,12 @@ function App() {
         <div className="card-premium p-4 space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="font-black text-sm text-gray-900 dark:text-white flex items-center gap-2">
-              <MapPin size={16} className="text-purple-500" /> Top 5 Bairros (7 dias)
+              <MapPin size={16} className="text-emerald-500" /> Top 5 Bairros (7 dias)
             </h3>
             <button
               type="button"
               onClick={() => setActiveTab('heatmap')}
-              className="text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+              className="text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:underline"
             >
               Abrir Cérebro →
             </button>
@@ -455,7 +460,7 @@ function App() {
                   <div key={b.name} className="space-y-1">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-bold text-gray-800 dark:text-gray-200 flex items-center gap-1.5">
-                        <span className="w-5 h-5 rounded-full bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 text-[10px] font-black flex items-center justify-center">
+                        <span className="w-5 h-5 rounded-full bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 text-[10px] font-black flex items-center justify-center">
                           {idx + 1}
                         </span>
                         {b.name}
@@ -464,9 +469,9 @@ function App() {
                         {b.total_deliveries} • <span className="text-emerald-600 dark:text-emerald-400">{b.success_rate}%</span>
                       </span>
                     </div>
-                    <div className="h-1.5 w-full rounded-full bg-gray-100 dark:bg-gray-800 overflow-hidden">
+                    <div className="h-1.5 w-full rounded-full bg-gray-100 dark:bg-[#1E293B] overflow-hidden">
                       <div
-                        className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-purple-500"
+                        className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-emerald-500"
                         style={{ width: `${pctWidth}%` }}
                       />
                     </div>
@@ -485,12 +490,12 @@ function App() {
         <div className="card-premium p-4 space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="font-black text-sm text-gray-900 dark:text-white flex items-center gap-2">
-              <Archive size={16} className="text-indigo-500" /> Últimas Rotas
+              <Archive size={16} className="text-emerald-500" /> Últimas Rotas
             </h3>
             <button
               type="button"
               onClick={() => setActiveTab('history')}
-              className="text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+              className="text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:underline"
             >
               Ver histórico →
             </button>
@@ -502,14 +507,14 @@ function App() {
                 <div
                   key={`${r.source}-${r.id}`}
                   onClick={() => setActiveTab('history')}
-                  className="p-3 rounded-xl bg-gray-50 dark:bg-gray-800/70 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/30 cursor-pointer transition flex items-center justify-between gap-2"
+                  className="p-3 rounded-xl bg-gray-50 dark:bg-[#1E293B]/70 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/30 cursor-pointer transition flex items-center justify-between gap-2"
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black ${
                         r.source === 'rapida'
-                          ? 'bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300'
-                          : 'bg-purple-100 dark:bg-purple-900/50 text-purple-700 dark:text-purple-300'
+                          ? 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300'
                       }`}>
                         {r.source === 'rapida' ? (
                           <>{r.vehicle === 'bike' ? <Bike size={10} /> : <Car size={10} />} Rápida</>
@@ -592,7 +597,7 @@ function App() {
       {/* Active Route Details */}
       {routeInfo?.has_route && (
         <div className="card-premium overflow-hidden animate-slide-up">
-          <div className="bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/20 dark:to-indigo-900/20 px-5 py-3 border-b border-gray-100 dark:border-gray-700/50">
+          <div className="bg-gradient-to-r from-blue-50 to-emerald-50 dark:from-blue-900/20 dark:to-emerald-900/20 px-5 py-3 border-b border-gray-100 dark:border-[#334155]/50">
             <div className="flex justify-between items-center">
               <h3 className="font-bold text-gray-900 dark:text-white text-sm">Rota em Andamento</h3>
               <span className="badge badge-info">
@@ -635,7 +640,7 @@ function App() {
       {/* Empty State */}
       {!routeInfo?.has_route && (
         <div className="card-premium p-8 text-center">
-          <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-gray-100 dark:bg-gray-800 flex items-center justify-center">
+          <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-gray-100 dark:bg-[#1E293B] flex items-center justify-center">
             <MapIcon className="w-8 h-8 text-gray-400" />
           </div>
           <h3 className="font-bold text-gray-900 dark:text-white mb-2">Nenhuma rota ativa</h3>
@@ -653,7 +658,7 @@ function App() {
               {/* Logo Grande */}
               <div className="mb-8 animate-fade-in">
                 <div className="w-24 h-24 rounded-2xl shadow-2xl shadow-emerald-500/30 overflow-hidden border-2 border-[#10B981]/60 mx-auto">
-                  <img src="/icon-192.png" alt="Despachaí" className="w-full h-full object-cover" />
+                  <img src="/despachai-192.png" alt="Despachaí" className="w-full h-full object-cover" />
                 </div>
               </div>
 
@@ -678,8 +683,8 @@ function App() {
               </div>
 
               {/* Progress Bar */}
-              <div className="w-48 h-2 bg-gray-200 dark:bg-gray-800 rounded-full overflow-hidden shadow-inner">
-                <div className="h-full bg-gradient-to-r from-primary-500 via-purple-500 to-primary-500 animate-shimmer" style={{
+              <div className="w-48 h-2 bg-gray-200 dark:bg-[#1E293B] rounded-full overflow-hidden shadow-inner">
+                <div className="h-full bg-gradient-to-r from-primary-500 via-emerald-500 to-primary-500 animate-shimmer" style={{
                   backgroundSize: '200% 100%',
                   animation: 'shimmer 2s infinite'
                 }} />
@@ -738,12 +743,23 @@ function App() {
         )
     }
 
-    if (activeTab === 'analysis') {
+    if (activeTab === 'analysis' || activeTab === 'solo') {
         return (
              <div className="h-full overflow-y-auto">
-                 <RouteAnalysisView />
+                 <RoteirizadorHub
+                   initialMode={activeTab === 'solo' ? 'rapida' : roteirizadorInitialMode}
+                   onGoToHistory={() => setActiveTab('history')}
+                 />
              </div>
         )
+    }
+
+    if (activeTab === 'operations') {
+      return (
+         <div className="h-full overflow-y-auto">
+           <OperationAnalyticsView />
+         </div>
+      )
     }
 
     if (activeTab === 'analytics') {
@@ -765,7 +781,7 @@ function App() {
     if (activeTab === 'routes') {
         if (roleInfo.role === 'deliverer' && routeInfo?.has_route) {
             return (
-                <div className="h-[calc(100vh-140px)] w-full rounded-2xl overflow-hidden shadow-glass border border-gray-200 dark:border-gray-700 relative">
+                <div className="h-[calc(100vh-140px)] w-full rounded-2xl overflow-hidden shadow-glass border border-gray-200 dark:border-[#334155] relative">
                     <MapCircuitPremium stops={routeInfo?.stops || []} />
                     {/* Floating Info Overlay */}
                     <div className="absolute top-3 left-3 right-3 glass-strong p-3 rounded-xl shadow-lg z-[1000] flex justify-between items-center">
@@ -780,7 +796,7 @@ function App() {
         }
         return (
           <div className="card-premium p-10 text-center">
-            <div className="w-20 h-20 mx-auto mb-4 rounded-full bg-gray-100 dark:bg-gray-800 flex items-center justify-center">
+            <div className="w-20 h-20 mx-auto mb-4 rounded-full bg-gray-100 dark:bg-[#1E293B] flex items-center justify-center">
               <MapIcon className="w-10 h-10 text-gray-400" />
             </div>
             <h3 className="font-bold text-gray-900 dark:text-white mb-2">Nenhuma rota disponível</h3>
@@ -801,7 +817,7 @@ function App() {
 
       if (roleInfo.role === 'deliverer' && routeInfo?.has_route) {
         return (
-          <div className="h-[calc(100vh-140px)] w-full rounded-2xl overflow-hidden shadow-glass border border-gray-200 dark:border-gray-700 relative">
+          <div className="h-[calc(100vh-140px)] w-full rounded-2xl overflow-hidden shadow-glass border border-gray-200 dark:border-[#334155] relative">
             <MapCircuitPremium stops={routeInfo?.stops || []} />
           </div>
         )
@@ -831,10 +847,6 @@ function App() {
       )
     }
     
-    if (activeTab === 'solo') {
-        return <SoloRouteView onGoToHistory={() => setActiveTab('history')} />;
-    }
-
     if (activeTab === 'team') {
         return <TeamView />;
     }
@@ -894,7 +906,7 @@ function App() {
               <div className="flex items-center gap-3.5">
                 <div className="relative">
                   <div className="w-14 h-14 rounded-xl shadow-lg shadow-emerald-500/25 overflow-hidden border-2 border-[#10B981]">
-                    <img src="/icon-192.png" alt="Despachaí" className="w-full h-full object-cover" />
+                    <img src="/despachai-192.png" alt="Despachaí" className="w-full h-full object-cover" />
                   </div>
                   <div className="absolute -top-1 -right-1 w-3 h-3 bg-[#10B981] rounded-full border-2 border-white dark:border-[#1E293B] animate-pulse-soft" />
                 </div>
@@ -909,8 +921,8 @@ function App() {
             <nav className="flex-1 overflow-y-auto py-6 px-4 space-y-1">
               {[
                 { id: 'dashboard', icon: <LayoutDashboard size={20} />, label: 'Dashboard' },
-                { id: 'solo', icon: <Zap size={20} />, label: 'Rota Rápida' },
-                { id: 'analysis', icon: <Sparkles size={20} />, label: 'Roteirização' },
+                { id: 'analysis', icon: <Zap size={20} />, label: 'Roteirizador' },
+                { id: 'operations', icon: <BarChart3 size={20} />, label: 'Análise Operação' },
                 { id: 'heatmap', icon: <TrendingUp size={20} />, label: 'Cérebro Geográfico' },
                 { id: 'separation', icon: <Navigation size={20} />, label: 'Separação' },
                 { id: 'map', icon: <MapIcon size={20} />, label: 'Mapa' },
@@ -919,7 +931,10 @@ function App() {
               ].map(item => (
                 <button
                   key={item.id}
-                  onClick={() => setActiveTab(item.id)}
+                  onClick={() => {
+                    if (item.id === 'analysis') openRoteirizador('rapida')
+                    else setActiveTab(item.id)
+                  }}
                   className={`w-full px-4 py-3.5 rounded-xl transition-all flex items-center gap-3 font-medium text-sm group min-h-[48px] ${
                     activeTab === item.id
                       ? 'bg-primary-100 dark:bg-primary-900/30 text-primary-700 dark:text-primary-400 shadow-sm'
@@ -934,11 +949,11 @@ function App() {
             </nav>
 
             {/* Sidebar Footer */}
-            <div className="p-4 border-t border-gray-200 dark:border-gray-800 space-y-2.5">
+            <div className="p-4 border-t border-gray-200 dark:border-[#334155] space-y-2.5">
               <PwaControls showPush={roleInfo.role !== 'guest' && roleInfo.role !== 'loading'} compact />
               <button 
                 onClick={toggleDarkMode}
-                className="w-full px-4 py-2 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 flex items-center justify-center gap-2 transition-colors"
+                className="w-full px-4 py-2 rounded-lg bg-gray-100 dark:bg-[#1E293B] hover:bg-gray-200 dark:hover:bg-gray-700 flex items-center justify-center gap-2 transition-colors"
               >
                 {darkMode ? (
                   <>
@@ -972,12 +987,12 @@ function App() {
         <div className="flex-1 flex flex-col overflow-hidden">
           {/* MOBILE HEADER */}
           {responsive.isMobile && (
-            <header className="glass-strong sticky top-0 z-20 border-b border-gray-200/50 dark:border-gray-700/50 pt-safe">
+            <header className="glass-strong sticky top-0 z-20 border-b border-gray-200/50 dark:border-[#334155]/50 pt-safe">
               <div className="px-5 py-4 flex justify-between items-center">
                 <div className="flex items-center gap-3">
                   <div className="relative">
                     <div className="w-12 h-12 rounded-xl shadow-lg shadow-emerald-500/25 overflow-hidden flex-shrink-0 border-2 border-[#10B981]/60">
-                      <img src="/icon-192.png" alt="Despachaí" className="w-full h-full object-cover" />
+                      <img src="/despachai-192.png" alt="Despachaí" className="w-full h-full object-cover" />
                     </div>
                     <div className="absolute -top-1 -right-1 w-3 h-3 bg-[#10B981] rounded-full border-2 border-white dark:border-[#1E293B] animate-pulse-soft" />
                   </div>
@@ -989,7 +1004,7 @@ function App() {
                 <div className="flex items-center gap-2">
                   <button 
                     onClick={toggleDarkMode}
-                    className="relative w-10 h-10 rounded-xl bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 flex items-center justify-center transition-all active:scale-90 group"
+                    className="relative w-10 h-10 rounded-xl bg-gray-100 dark:bg-[#1E293B] hover:bg-gray-200 dark:hover:bg-gray-700 flex items-center justify-center transition-all active:scale-90 group"
                   >
                     {darkMode ? (
                       <Sun size={18} className="text-gray-500 dark:text-gray-400 group-hover:text-primary-600" />
@@ -999,7 +1014,7 @@ function App() {
                   </button>
                   <button 
                     onClick={handleRefresh} 
-                    className="relative w-10 h-10 rounded-xl bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 flex items-center justify-center transition-all active:scale-90 group"
+                    className="relative w-10 h-10 rounded-xl bg-gray-100 dark:bg-[#1E293B] hover:bg-gray-200 dark:hover:bg-gray-700 flex items-center justify-center transition-all active:scale-90 group"
                   >
                     <RefreshCw 
                       size={18} 
@@ -1028,12 +1043,12 @@ function App() {
 
           {/* TABLET/DESKTOP HEADER */}
           {responsive.isTablet && (
-            <header className="glass-strong sticky top-0 z-20 border-b border-gray-200/50 dark:border-gray-700/50 pt-safe">
+            <header className="glass-strong sticky top-0 z-20 border-b border-gray-200/50 dark:border-[#334155]/50 pt-safe">
               <div className="px-6 py-4 flex justify-between items-center">
                 <div className="flex items-center gap-3">
                   <div className="relative">
                     <div className="w-14 h-14 rounded-xl shadow-lg shadow-emerald-500/25 overflow-hidden flex-shrink-0 border-2 border-[#10B981]/60">
-                      <img src="/icon-192.png" alt="Despachaí" className="w-full h-full object-cover" />
+                      <img src="/despachai-192.png" alt="Despachaí" className="w-full h-full object-cover" />
                     </div>
                     <div className="absolute -top-1 -right-1 w-3 h-3 bg-[#10B981] rounded-full border-2 border-white dark:border-[#1E293B] animate-pulse-soft" />
                   </div>
@@ -1045,7 +1060,7 @@ function App() {
                 <div className="flex items-center gap-2">
                   <button 
                     onClick={toggleDarkMode}
-                    className="relative w-12 h-12 rounded-xl bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 flex items-center justify-center transition-all active:scale-90 group"
+                    className="relative w-12 h-12 rounded-xl bg-gray-100 dark:bg-[#1E293B] hover:bg-gray-200 dark:hover:bg-gray-700 flex items-center justify-center transition-all active:scale-90 group"
                   >
                     {darkMode ? (
                       <Sun size={20} className="text-gray-500 dark:text-gray-400 group-hover:text-primary-600" />
@@ -1055,7 +1070,7 @@ function App() {
                   </button>
                   <button 
                     onClick={handleRefresh} 
-                    className="relative w-12 h-12 rounded-xl bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 flex items-center justify-center transition-all active:scale-90 group"
+                    className="relative w-12 h-12 rounded-xl bg-gray-100 dark:bg-[#1E293B] hover:bg-gray-200 dark:hover:bg-gray-700 flex items-center justify-center transition-all active:scale-90 group"
                   >
                     <RefreshCw 
                       size={20} 
@@ -1065,7 +1080,7 @@ function App() {
                   {roleInfo.role === 'admin' && (
                     <button
                       onClick={toggleForceDesktop}
-                      className="relative w-12 h-12 rounded-xl bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 flex items-center justify-center transition-all active:scale-90 group"
+                      className="relative w-12 h-12 rounded-xl bg-gray-100 dark:bg-[#1E293B] hover:bg-gray-200 dark:hover:bg-gray-700 flex items-center justify-center transition-all active:scale-90 group"
                     >
                       <Laptop size={20} className={`${forceDesktop ? 'text-primary-600' : 'text-gray-500 dark:text-gray-400 group-hover:text-primary-600'}`} />
                     </button>
@@ -1091,7 +1106,7 @@ function App() {
 
       {/* MOBILE BOTTOM NAVIGATION */}
       {responsive.isMobile && (
-        <nav className="fixed bottom-0 left-0 right-0 glass-strong border-t border-gray-200/50 dark:border-gray-700/50 pb-safe z-30 shadow-glass">
+        <nav className="fixed bottom-0 left-0 right-0 glass-strong border-t border-gray-200/50 dark:border-[#334155]/50 pb-safe z-30 shadow-glass">
           <div className="max-w-lg mx-auto">
             <div className="flex justify-around items-center h-16 px-2">
               <TabButton 
@@ -1102,15 +1117,15 @@ function App() {
               />
               <TabButton 
                 icon={<Zap size={20} />} 
-                label="Rápida" 
-                isActive={activeTab === 'solo'} 
-                onClick={() => setActiveTab('solo')} 
+                label="Roteirizador" 
+                isActive={activeTab === 'analysis' || activeTab === 'solo'} 
+                onClick={() => openRoteirizador('rapida')} 
               />
               <TabButton 
-                icon={<Sparkles size={20} />} 
-                label="Análise" 
-                isActive={activeTab === 'analysis'} 
-                onClick={() => setActiveTab('analysis')} 
+                icon={<BarChart3 size={20} />} 
+                label="Análises" 
+                isActive={activeTab === 'operations'} 
+                onClick={() => setActiveTab('operations')} 
               />
               <TabButton 
                 icon={<TrendingUp size={22} />} 
@@ -1181,8 +1196,8 @@ function TabButton({ icon, label, isActive, onClick }) {
 function ActionCard({ icon, label, sublabel, color, onClick }) {
   const colorClasses = {
     green: 'from-green-500 to-emerald-600 shadow-green-500/30',
-    blue: 'from-blue-500 to-indigo-600 shadow-blue-500/30',
-    purple: 'from-purple-500 to-indigo-600 shadow-purple-500/30',
+    blue: 'from-blue-500 to-emerald-600 shadow-blue-500/30',
+    purple: 'from-[#10B981] to-[#059669] shadow-emerald-500/30',
   }
 
   return (
@@ -1205,7 +1220,7 @@ function ActionCard({ icon, label, sublabel, color, onClick }) {
 function StatCard({ icon, label, value, color, isDisabled, onClick }) {
   const colorClasses = {
     green: 'from-green-500 to-emerald-600 text-green-700 dark:text-green-400 bg-green-100 dark:bg-green-900/30',
-    blue: 'from-blue-500 to-indigo-600 text-blue-700 dark:text-blue-400 bg-blue-100 dark:bg-blue-900/30',
+    blue: 'from-blue-500 to-emerald-600 text-blue-700 dark:text-blue-400 bg-blue-100 dark:bg-blue-900/30',
   }
 
   return (

@@ -9,12 +9,24 @@ import SubrouteExecutor from './components/SubrouteExecutor';
 import RouteClosingModal from './components/RouteClosingModal';
 import { fetchWithAuth } from './api_client';
 
-export default function RouteAnalysisView() {
+export default function RouteAnalysisView({ externalMode = null, onModeChange = null }) {
   const responsive = useResponsive();
   
   
   // Roteirizador: 'creative' ou 'automatic'
-  const [roteirizadorMode, setRoteirizadorMode] = useState('automatic');
+  const [roteirizadorMode, setRoteirizadorModeState] = useState(externalMode || 'automatic');
+  const setRoteirizadorMode = (nextMode) => {
+    setRoteirizadorModeState(nextMode);
+    if (onModeChange && (nextMode === 'automatic' || nextMode === 'creative')) {
+      onModeChange(nextMode);
+    }
+  };
+
+  useEffect(() => {
+    if (externalMode && (externalMode === 'automatic' || externalMode === 'creative')) {
+      setRoteirizadorModeState(externalMode);
+    }
+  }, [externalMode]);
   
   // Simple Analysis
   const [addressesText, setAddressesText] = useState('');
@@ -647,45 +659,47 @@ export default function RouteAnalysisView() {
 
   return (
     <div className="space-y-6 animate-fade-in pb-20">
-      {/* Header Premium */}
-      <div className={`rounded-3xl p-6 shadow-lg text-white bg-gradient-to-r from-purple-600 to-blue-600 ${responsive.isDesktop ? 'mb-8' : 'mb-5'}`}>
-        <h2 className={`font-bold flex items-center gap-2 mb-2 ${responsive.isDesktop ? 'text-3xl' : 'text-2xl'}`}>
-          <Sparkles size={responsive.isDesktop ? 36 : 32} /> Análise de Rota com IA
-        </h2>
-        <p className={`${responsive.isDesktop ? 'text-base' : 'text-purple-100'} opacity-90`}>
-          Cole endereços ou importe romaneio. A IA te diz se vale a pena.
-        </p>
-        
-      </div>
+      {/* Header e Abas internas exibidos apenas se aberto fora do RoteirizadorHub */}
+      {!externalMode && (
+        <>
+          <div className={`rounded-3xl p-6 shadow-lg text-white bg-gradient-to-r from-[#0F172A] via-[#1E293B] to-emerald-950 border border-emerald-500/30 ${responsive.isDesktop ? 'mb-8' : 'mb-5'}`}>
+            <h2 className={`font-bold flex items-center gap-2 mb-2 ${responsive.isDesktop ? 'text-3xl' : 'text-2xl'}`}>
+              <Sparkles size={responsive.isDesktop ? 36 : 32} /> Roteirizador de Romaneio
+            </h2>
+            <p className={`${responsive.isDesktop ? 'text-base' : 'text-emerald-100'} opacity-90`}>
+              Importe seu romaneio e divida em subrotas no modo automático ou manual.
+            </p>
+          </div>
 
-      {/* Abas Principais */}
-      <div className={`grid gap-3 ${responsive.isDesktop ? 'grid-cols-4' : 'grid-cols-2'}`}>
-        <button
-          onClick={openEditorWithCurrentRoutes}
-          className={`${responsive.isDesktop ? 'py-4 px-6' : 'py-3 px-4'} rounded-xl font-bold transition-all flex items-center justify-center ${
-            roteirizadorMode === 'creative'
-              ? 'bg-purple-600 text-white shadow-lg scale-105'
-              : 'bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700'
-          }`}
-        >
-          <Sparkles size={responsive.isDesktop ? 20 : 18} className="mr-2" />
-          {responsive.isDesktop ? 'Roteirizador Manual' : 'Manual'}
-        </button>
-        <button
-          onClick={() => {
-            setEditorInitialBlank(false);
-            setRoteirizadorMode('automatic');
-          }}
-          className={`${responsive.isDesktop ? 'py-4 px-6' : 'py-3 px-4'} rounded-xl font-bold transition-all flex items-center justify-center ${
-            roteirizadorMode === 'automatic'
-              ? 'bg-blue-600 text-white shadow-lg scale-105'
-              : 'bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700'
-          }`}
-        >
-          <FileUp size={responsive.isDesktop ? 20 : 18} className="mr-2" />
-          {responsive.isDesktop ? 'Roteirizador Automático' : 'Automático'}
-        </button>
-      </div>
+          <div className={`grid gap-3 ${responsive.isDesktop ? 'grid-cols-4' : 'grid-cols-2'}`}>
+            <button
+              onClick={openEditorWithCurrentRoutes}
+              className={`${responsive.isDesktop ? 'py-4 px-6' : 'py-3 px-4'} rounded-xl font-bold transition-all flex items-center justify-center ${
+                roteirizadorMode === 'creative'
+                  ? 'bg-emerald-600 text-white shadow-lg scale-105'
+                  : 'bg-white dark:bg-[#1E293B] text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-[#334155] hover:bg-gray-50 dark:hover:bg-gray-700'
+              }`}
+            >
+              <Sparkles size={responsive.isDesktop ? 20 : 18} className="mr-2" />
+              {responsive.isDesktop ? 'Roteirizador Manual' : 'Manual'}
+            </button>
+            <button
+              onClick={() => {
+                setEditorInitialBlank(false);
+                setRoteirizadorMode('automatic');
+              }}
+              className={`${responsive.isDesktop ? 'py-4 px-6' : 'py-3 px-4'} rounded-xl font-bold transition-all flex items-center justify-center ${
+                roteirizadorMode === 'automatic'
+                  ? 'bg-blue-600 text-white shadow-lg scale-105'
+                  : 'bg-white dark:bg-[#1E293B] text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-[#334155] hover:bg-gray-50 dark:hover:bg-gray-700'
+              }`}
+            >
+              <FileUp size={responsive.isDesktop ? 20 : 18} className="mr-2" />
+              {responsive.isDesktop ? 'Roteirizador Automático' : 'Automático'}
+            </button>
+          </div>
+        </>
+      )}
 
       {/* ERRO GLOBAL */}
       {error && (
@@ -697,7 +711,7 @@ export default function RouteAnalysisView() {
           </div>
 
           {/* Pasted Addresses (optional for import) */}
-          <div className={`bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 ${responsive.isDesktop ? 'p-4' : 'p-3'}`}>
+          <div className={`bg-white dark:bg-[#1E293B] rounded-xl border border-gray-200 dark:border-[#334155] ${responsive.isDesktop ? 'p-4' : 'p-3'}`}>
             <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-2">📋 Cole lista de endereços para importar (opcional)</label>
             <textarea
               value={importAddressesText}
@@ -716,8 +730,8 @@ export default function RouteAnalysisView() {
       {roteirizadorMode === 'creative' && (
         <div className="space-y-4">
           {!hasRomaneio ? (
-            <div className="bg-white dark:bg-gray-800 p-8 rounded-xl border border-gray-200 dark:border-gray-700 text-center shadow-sm">
-              <Sparkles className="mx-auto text-purple-500 mb-4" size={48} />
+            <div className="bg-white dark:bg-[#1E293B] p-8 rounded-xl border border-gray-200 dark:border-[#334155] text-center shadow-sm">
+              <Sparkles className="mx-auto text-emerald-500 mb-4" size={48} />
               <h3 className="font-bold text-xl text-gray-800 dark:text-white mb-2">Bem-vindo ao Modo Criativo</h3>
               <p className="text-gray-600 dark:text-gray-400 mb-6">
                 Para começar a criar suas rotas manualmente com filtros inteligentes e mapa interativo, primeiro importe um romaneio.
@@ -747,7 +761,7 @@ export default function RouteAnalysisView() {
       {roteirizadorMode === 'automatic' && (
         <div className="space-y-4">
           {/* Upload File */}
-          <div className={`bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 ${responsive.isDesktop ? 'p-6' : 'p-4'}`}>
+          <div className={`bg-white dark:bg-[#1E293B] rounded-xl border border-gray-200 dark:border-[#334155] ${responsive.isDesktop ? 'p-6' : 'p-4'}`}>
             <div
               onClick={() => fileInputRef.current?.click()}
               className="border-2 border-dashed border-gray-300 dark:border-gray-600 rounded-xl p-8 text-center cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors"
@@ -793,9 +807,9 @@ export default function RouteAnalysisView() {
           ) : (
             <div className="space-y-4">
               {/* Nome Personalizado da Rota / Sessão */}
-              <div className={`bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 ${responsive.isDesktop ? 'p-6' : 'p-4'}`}>
+              <div className={`bg-white dark:bg-[#1E293B] rounded-xl border border-gray-200 dark:border-[#334155] ${responsive.isDesktop ? 'p-6' : 'p-4'}`}>
                 <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-2 flex items-center gap-2">
-                  <Tag size={16} className="text-purple-600" />
+                  <Tag size={16} className="text-emerald-600" />
                   Nome desta Rota (como vai aparecer no Histórico)
                 </label>
                 <div className="flex gap-2">
@@ -811,7 +825,7 @@ export default function RouteAnalysisView() {
                     type="button"
                     disabled={savingName || !sessionName.trim()}
                     onClick={() => handleRenameSession()}
-                    className="px-4 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-sm disabled:opacity-50"
+                    className="px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm disabled:opacity-50"
                   >
                     {savingName ? '...' : 'Salvar'}
                   </button>
@@ -830,7 +844,7 @@ export default function RouteAnalysisView() {
                 <div className="space-y-2 max-h-48 overflow-y-auto">
                   {importAnalysis?.romaneios && importAnalysis.romaneios.length > 0 ? (
                     importAnalysis.romaneios.map((rom, idx) => (
-                      <div key={rom.id} className="bg-white dark:bg-gray-800 p-3 rounded-lg flex items-start justify-between border border-blue-200 dark:border-blue-700 hover:shadow-md transition-shadow">
+                      <div key={rom.id} className="bg-white dark:bg-[#1E293B] p-3 rounded-lg flex items-start justify-between border border-blue-200 dark:border-blue-700 hover:shadow-md transition-shadow">
                         <div className="flex-1">
                           <p className="font-bold text-gray-900 dark:text-white text-sm">{idx + 1}. {rom.filename || 'Sem nome'}</p>
                           <p className="text-xs text-gray-600 dark:text-gray-400">
@@ -903,7 +917,7 @@ export default function RouteAnalysisView() {
               </div>
 
               {importAnalysis.formatted && (
-                <div className={`bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 space-y-4 ${responsive.isDesktop ? 'p-6' : 'p-4'}`}>
+                <div className={`bg-white dark:bg-[#1E293B] rounded-xl border border-gray-200 dark:border-[#334155] space-y-4 ${responsive.isDesktop ? 'p-6' : 'p-4'}`}>
                   <h4 className="font-bold text-gray-900 dark:text-white flex items-center gap-2">
                     <TrendingUp size={20} className="text-blue-600" />
                     Análise da Sessão
@@ -944,8 +958,8 @@ export default function RouteAnalysisView() {
               )}
 
               {importAnalysis.minimap_url && (
-                <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden">
-                  <div className="bg-gradient-to-r from-purple-500 to-pink-500 p-4 text-white font-bold flex items-center gap-2">
+                <div className="bg-white dark:bg-[#1E293B] rounded-xl border border-gray-200 dark:border-[#334155] overflow-hidden">
+                  <div className="bg-gradient-to-r from-[#0F172A] to-emerald-900 p-4 text-white font-bold flex items-center gap-2">
                     <Map size={20} /> Minimapa da Sessão
                   </div>
                   <iframe
@@ -961,7 +975,7 @@ export default function RouteAnalysisView() {
 
           {/* Configuração da Base + Otimize Section */}
           {hasRomaneio && (
-            <div className={`bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 ${responsive.isDesktop ? 'p-6' : 'p-4'} space-y-4`}>
+            <div className={`bg-white dark:bg-[#1E293B] rounded-xl border border-gray-200 dark:border-[#334155] ${responsive.isDesktop ? 'p-6' : 'p-4'} space-y-4`}>
               
               {/* Localização da Base */}
               <div className="bg-orange-50 dark:bg-orange-900/20 rounded-lg p-4 border border-orange-200 dark:border-orange-800">
@@ -1056,7 +1070,7 @@ export default function RouteAnalysisView() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="font-bold text-xl text-gray-900 dark:text-white flex items-center gap-2">
-                    <Navigation size={22} className="text-purple-600" />
+                    <Navigation size={22} className="text-emerald-600" />
                     {sessionName || 'Subrotas do Romaneio'} ({routes.length} {routes.length === 1 ? 'subrota' : 'subrotas'})
                   </h3>
                   <p className="text-xs text-gray-500 dark:text-gray-400">
@@ -1094,10 +1108,10 @@ export default function RouteAnalysisView() {
                   return (
                   <div 
                     key={route.route_id} 
-                    className={`bg-white dark:bg-gray-800 rounded-xl p-5 border-2 transition-all shadow-sm ${
+                    className={`bg-white dark:bg-[#1E293B] rounded-xl p-5 border-2 transition-all shadow-sm ${
                       isCompleted
                         ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50/30 dark:bg-emerald-900/10'
-                        : 'border-gray-100 dark:border-gray-700 hover:border-purple-200 dark:hover:border-purple-900'
+                        : 'border-gray-100 dark:border-[#334155] hover:border-emerald-200 dark:hover:border-emerald-900'
                     }`}
                     style={{ borderLeftColor: route.color, borderLeftWidth: '5px' }}
                   >
@@ -1121,7 +1135,7 @@ export default function RouteAnalysisView() {
                           </p>
                         </div>
                       </div>
-                      <div className="bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 px-3 py-1 rounded-full text-xs font-bold">
+                      <div className="bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 px-3 py-1 rounded-full text-xs font-bold">
                         {route.percentage_load ? `${route.percentage_load}% volume` : 'Auto'}
                       </div>
                     </div>
@@ -1164,7 +1178,7 @@ export default function RouteAnalysisView() {
                     </button>
 
                     {/* Atribuição Opcional para Equipe */}
-                    <div className="pt-2 border-t border-gray-100 dark:border-gray-700">
+                    <div className="pt-2 border-t border-gray-100 dark:border-[#334155]">
                       <label className="block text-[11px] font-bold text-gray-400 uppercase mb-1">
                         Opcional: Delegar para entregador
                       </label>
@@ -1174,7 +1188,7 @@ export default function RouteAnalysisView() {
                           const value = e.target.value;
                           handleAssign(route.route_id, value);
                         }}
-                        className="w-full p-2.5 text-sm border border-gray-200 dark:border-gray-600 rounded-lg bg-gray-50 dark:bg-gray-700 text-gray-900 dark:text-white font-medium focus:ring-2 focus:ring-purple-500 outline-none cursor-pointer"
+                        className="w-full p-2.5 text-sm border border-gray-200 dark:border-gray-600 rounded-lg bg-gray-50 dark:bg-gray-700 text-gray-900 dark:text-white font-medium focus:ring-2 focus:ring-emerald-500 outline-none cursor-pointer"
                       >
                         <option value="">Eu mesmo (Admin)</option>
                         {deliverers.map(d => (

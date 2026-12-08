@@ -3,16 +3,20 @@
 ⚡ ROUTER DE ROTA RÁPIDA (MODO SOLO - ZEO / CIRCUIT)
 Permite montar, otimizar (bike ou carro), executar com Waze e salvar no Histórico.
 """
+import io
 import os
+import re
 import time
+import unicodedata
 from typing import Dict, List, Optional, Tuple, Union
 import httpx
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 
 from bot_multidelivery.services.solo_route_service import (
     create_optimized_solo_route,
     delete_solo_route,
+    edit_solo_route_stops,
     finish_solo_route,
     get_active_solo_route,
     get_solo_route,
@@ -39,6 +43,8 @@ class StopAddressItem(BaseModel):
     lng: Optional[float] = None
     bairro: Optional[str] = None
     cep: Optional[str] = None
+    packages_count: Optional[int] = 1
+    tracking_codes: Optional[List[str]] = None
 
 
 class CreateSoloRouteInput(BaseModel):
@@ -77,6 +83,22 @@ async def autocomplete_address(
     if cached and (time.time() - cached[0]) < _AUTOCOMPLETE_TTL:
         return {"suggestions": cached[1]}
 
+    # Extrai eventual número de prédio digitado pelo usuário (evita confundir com CEP de 5-8 dígitos)
+    typed_num_match = re.search(r'(?:,|\s|n[º°.]?\s*)(\d{1,5}[A-Za-z]?)\b(?!-\d{3})', query)
+    typed_number = typed_num_match.group(1) if typed_num_match else ""
+
+    def _build_primary(street_val: str, api_number: str, fallback_line: str) -> str:
+        st = (street_val or "").strip()
+        num = (api_number or "").strip() or typed_number
+        if st:
+            if num and not re.search(rf'\b{re.escape(num)}\b', st):
+                return f"{st}, {num}"
+            return st
+        fb = (fallback_line or "").strip()
+        if fb and num and not re.search(rf'\b{re.escape(num)}\b', fb):
+            return f"{fb}, {num}"
+        return fb
+
     suggestions = []
 
     # 1. Geoapify Address Autocomplete (rápido e preciso no Brasil, com conexão reutilizada)
@@ -101,9 +123,9 @@ async def autocomplete_address(
                     f_lat = props.get("lat")
                     f_lon = props.get("lon")
                     if formatted and f_lat is not None and f_lon is not None:
-                        street = props.get("street") or props.get("address_line1") or ""
-                        number = props.get("housenumber") or ""
-                        primary = f"{street}, {number}" if street and number and number not in street else (props.get("address_line1") or formatted)
+                        street = props.get("street") or ""
+                        number = str(props.get("housenumber") or "").strip()
+                        primary = _build_primary(street, number, props.get("address_line1") or formatted)
                         bairro = props.get("suburb") or props.get("district") or props.get("neighbourhood") or ""
                         cep = props.get("postcode") or ""
                         city = props.get("city") or props.get("town") or props.get("municipality") or ""
@@ -150,8 +172,8 @@ async def autocomplete_address(
                     coords = (feat.get("geometry") or {}).get("coordinates") or []
                     if len(coords) == 2:
                         street = props.get("street") or props.get("name") or ""
-                        number = props.get("housenumber") or ""
-                        primary = f"{street}, {number}" if street and number else street
+                        number = str(props.get("housenumber") or "").strip()
+                        primary = _build_primary(street, number, props.get("name") or "")
                         bairro = props.get("district") or props.get("suburb") or ""
                         cep = props.get("postcode") or ""
                         city = props.get("city") or ""
@@ -193,6 +215,152 @@ class FinishSoloRouteInput(BaseModel):
     name: Optional[str] = None
     revenue_value: Optional[float] = None
     cost_value: Optional[float] = None
+
+
+def _normalize_addr_key(addr: str) -> str:
+    """Chave normalizada para agrupar pacotes no mesmo endereço (Opção B)."""
+    s = unicodedata.normalize("NFD", (addr or "").strip().lower())
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
+    s = re.sub(r"[^a-z0-9\s]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+@router.post("/parse-file")
+async def parse_romaneio_for_solo_route(file: UploadFile = File(...)):
+    """
+    Importa um arquivo de romaneio (Excel Shopee/Transportadora, CSV ou PDF)
+    para a Rota Rápida (totalmente independente das sessões de romaneio multi-rotas).
+    Agrupa automaticamente pacotes no mesmo endereço em uma única parada (packages_count).
+    """
+    if not file or not file.filename:
+        raise HTTPException(status_code=400, detail="Envie um arquivo válido (.xlsx, .xls, .csv ou .pdf)")
+
+    filename_orig = file.filename
+    filename = filename_orig.lower()
+    content = await file.read()
+    raw_items = []
+
+    is_shopee_file = False
+    try:
+        if filename.endswith(".xlsx") or filename.endswith(".xls"):
+            import openpyxl
+            from bot_multidelivery.parsers.shopee_parser import parse_shopee_excel
+            from bot_multidelivery.parsers.md_romaneio_parser import parse_md_romaneio_excel
+
+            buffer = io.BytesIO(content)
+            wb = openpyxl.load_workbook(buffer)
+            try:
+                ws = wb.active
+                headers = [str(ws.cell(1, col).value or "").strip().lower() for col in range(1, ws.max_column + 1)]
+            finally:
+                wb.close()
+            buffer.seek(0)
+            if any("spx tn" in h or "destination address" in h for h in headers):
+                raw_items = parse_shopee_excel(buffer)
+                is_shopee_file = True
+            elif any("endereço completo" in h or "endereco completo" in h for h in headers):
+                raw_items = parse_md_romaneio_excel(buffer)
+            else:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Modelo de Excel não reconhecido. Envie um romaneio Shopee ou Transportadora.",
+                )
+        elif filename.endswith(".csv"):
+            from bot_multidelivery.parsers.csv_parser import parse_csv_addresses
+            raw_items = parse_csv_addresses(io.BytesIO(content))
+        elif filename.endswith(".pdf"):
+            from bot_multidelivery.parsers.pdf_parser import extract_addresses_from_pdf
+            raw_items = extract_addresses_from_pdf(io.BytesIO(content))
+        else:
+            raise HTTPException(status_code=400, detail="Formato não suportado. Use Excel (.xlsx/.xls), CSV ou PDF.")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Erro ao ler arquivo: {e}")
+
+    if not raw_items:
+        raise HTTPException(status_code=400, detail="Nenhum endereço encontrado neste arquivo.")
+
+    # Agrupar automaticamente pacotes no mesmo endereço (Opção B)
+    grouped: Dict[str, dict] = {}
+    order_keys: List[str] = []
+
+    for item in raw_items:
+        if isinstance(item, dict):
+            addr = (item.get("address") or "").strip()
+            lat = item.get("lat") if item.get("lat") is not None else item.get("latitude")
+            lng = (
+                item.get("lng")
+                if item.get("lng") is not None
+                else (item.get("lon") if item.get("lon") is not None else item.get("longitude"))
+            )
+            bairro = (item.get("bairro") or "").strip()
+            cep = (item.get("cep") or "").strip()
+            raw_tracking = str(item.get("id") or item.get("tracking") or "").strip().upper()
+            # Só guarda código de rastreio real da Shopee (para habilitar modo Separação)
+            tracking_code = raw_tracking if (is_shopee_file and len(raw_tracking) >= 6) else ""
+        else:
+            addr = str(item).strip()
+            lat = None
+            lng = None
+            bairro = ""
+            cep = ""
+            tracking_code = ""
+
+        if not addr:
+            continue
+
+        # Converte coordenadas se válidas (Shopee já traz lat/lon exatos!)
+        try:
+            lat_f = float(str(lat).replace(",", ".")) if lat not in (None, "", 0, "0") else None
+            lng_f = float(str(lng).replace(",", ".")) if lng not in (None, "", 0, "0") else None
+        except (TypeError, ValueError):
+            lat_f, lng_f = None, None
+
+        # Se não tiver coordenada, garante bairro/CEP no endereço para o geocoder não confundir cidade
+        display_addr = addr
+        if bairro and bairro.lower() not in display_addr.lower():
+            display_addr = f"{display_addr} - {bairro}"
+
+        key = _normalize_addr_key(addr)
+        if not key:
+            continue
+
+        if key in grouped:
+            grouped[key]["packages_count"] += 1
+            if tracking_code and tracking_code not in grouped[key]["tracking_codes"]:
+                grouped[key]["tracking_codes"].append(tracking_code)
+            if not grouped[key]["lat"] and lat_f is not None and lng_f is not None:
+                grouped[key]["lat"] = lat_f
+                grouped[key]["lng"] = lng_f
+            if not grouped[key]["bairro"] and bairro:
+                grouped[key]["bairro"] = bairro
+            if not grouped[key]["cep"] and cep:
+                grouped[key]["cep"] = cep
+        else:
+            order_keys.append(key)
+            grouped[key] = {
+                "address": display_addr,
+                "lat": lat_f,
+                "lng": lng_f,
+                "bairro": bairro,
+                "cep": cep,
+                "packages_count": 1,
+                "tracking_codes": [tracking_code] if tracking_code else [],
+            }
+
+    stops = [grouped[k] for k in order_keys]
+    suggested_name = os.path.splitext(filename_orig)[0].replace("_", " ").strip()[:80]
+
+    return {
+        "status": "success",
+        "filename": filename_orig,
+        "suggested_name": suggested_name,
+        "total_packages": len(raw_items),
+        "unique_stops": len(stops),
+        "stops": stops,
+    }
 
 
 @router.post("/optimize")
@@ -279,6 +447,43 @@ async def finish_route(route_id: str, data: Optional[FinishSoloRouteInput] = Non
     if not route:
         raise HTTPException(status_code=404, detail="Rota não encontrada")
     return {"status": "success", "route": route}
+
+
+class EditSoloStopsInput(BaseModel):
+    action: str  # 'add' | 'update' | 'remove'
+    stop_index: Optional[int] = None
+    address: Optional[str] = None
+    lat: Optional[float] = None
+    lng: Optional[float] = None
+    bairro: Optional[str] = None
+    cep: Optional[str] = None
+    packages_count: Optional[int] = 1
+
+
+@router.post("/{route_id}/edit-stops")
+async def edit_route_stops(route_id: str, data: EditSoloStopsInput):
+    """Adiciona, edita ou remove uma parada da rota ativa e reotimiza automaticamente as pendentes."""
+    try:
+        route = await edit_solo_route_stops(
+            route_id=route_id,
+            action=data.action,
+            stop_index=data.stop_index,
+            address=data.address,
+            lat=data.lat,
+            lng=data.lng,
+            bairro=data.bairro,
+            cep=data.cep,
+            packages_count=data.packages_count or 1,
+        )
+        if not route:
+            raise HTTPException(status_code=404, detail="Rota não encontrada")
+        return {"status": "success", "route": route}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Erro ao editar paradas: {e}")
 
 
 @router.delete("/{route_id}")

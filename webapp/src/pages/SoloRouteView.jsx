@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import {
+  Bell,
+  BellOff,
   Bike,
   Car,
   CheckCircle2,
@@ -7,12 +9,14 @@ import {
   Clock,
   Crosshair,
   ExternalLink,
+  FileSpreadsheet,
   Flag,
   Map as MapIcon,
   MapPin,
   Mic,
   MicOff,
   Navigation,
+  Pencil,
   Play,
   Plus,
   RotateCcw,
@@ -20,9 +24,10 @@ import {
   Sparkles,
   Timer,
   Trash2,
+  X,
   XCircle,
 } from 'lucide-react'
-import { fetchSafe } from '../api_client'
+import { fetchSafe, fetchWithAuth } from '../api_client'
 import AddressAutocompleteInput from '../components/AddressAutocompleteInput'
 import SoloRouteMap from '../components/SoloRouteMap'
 import RouteClosingModal from '../components/RouteClosingModal'
@@ -39,6 +44,39 @@ const FAILURE_REASONS = [
 function getSpeechRecognition() {
   if (typeof window === 'undefined') return null
   return window.SpeechRecognition || window.webkitSpeechRecognition || null
+}
+
+// Emite bipe sonoro curto via Web Audio API (sem arquivo externo, funciona offline)
+function playBeep(freq = 880, durationMs = 95, delayMs = 0) {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext
+    if (!AudioCtx) return
+    const ctx = new AudioCtx()
+    const osc = ctx.createOscillator()
+    const gain = ctx.createGain()
+    osc.type = 'sine'
+    osc.frequency.value = freq
+    gain.gain.setValueAtTime(0.14, ctx.currentTime + delayMs / 1000)
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + (delayMs + durationMs) / 1000)
+    osc.connect(gain)
+    gain.connect(ctx.destination)
+    osc.start(ctx.currentTime + delayMs / 1000)
+    osc.stop(ctx.currentTime + (delayMs + durationMs + 20) / 1000)
+    setTimeout(() => { try { ctx.close() } catch {} }, delayMs + durationMs + 100)
+  } catch {}
+}
+
+async function sendSwMessage(msg) {
+  try {
+    if (!('serviceWorker' in navigator)) return false
+    const reg = await navigator.serviceWorker.ready
+    const target = reg?.active || navigator.serviceWorker.controller
+    if (target) {
+      target.postMessage(msg)
+      return true
+    }
+  } catch {}
+  return false
 }
 
 function openInWaze(lat, lng) {
@@ -67,6 +105,9 @@ export default function SoloRouteView({ onGoToHistory }) {
   const [stopsList, setStopsList] = useState([])
   const [showBulkPaste, setShowBulkPaste] = useState(false)
   const [bulkText, setBulkText] = useState('')
+  const [importingFile, setImportingFile] = useState(false)
+  const [importFeedback, setImportFeedback] = useState('')
+  const romaneioFileInputRef = useRef(null)
   const [endMode, setEndMode] = useState('open') // 'open' | 'return' | 'custom'
   const [endAddress, setEndAddress] = useState('')
   const [endCoords, setEndCoords] = useState(null) // { lat, lng }
@@ -77,12 +118,22 @@ export default function SoloRouteView({ onGoToHistory }) {
   const [warningMsg, setWarningMsg] = useState('')
   const [gpsLoading, setGpsLoading] = useState(false)
   const [listeningField, setListeningField] = useState(null) // 'start' | 'stop' | 'end' | null
+  const [voiceBurstMode, setVoiceBurstMode] = useState(false)
+  const [notifBarActive, setNotifBarActive] = useState(false)
+  const notifSupported = typeof window !== 'undefined' && 'Notification' in window && 'serviceWorker' in navigator
   const [failureModalStop, setFailureModalStop] = useState(null)
   const [customFailureReason, setCustomFailureReason] = useState('')
   const [markingStop, setMarkingStop] = useState(null)
   const [finishNameInput, setFinishNameInput] = useState('')
   const [finishing, setFinishing] = useState(false)
   const [showClosingModal, setShowClosingModal] = useState(false)
+  const [showAddStopBox, setShowAddStopBox] = useState(false)
+  const [newStopInput, setNewStopInput] = useState('')
+  const [newStopPicked, setNewStopPicked] = useState(null)
+  const [editingStopIndex, setEditingStopIndex] = useState(null)
+  const [editStopInput, setEditStopInput] = useState('')
+  const [editStopPicked, setEditStopPicked] = useState(null)
+  const [editingBusy, setEditingBusy] = useState(false)
   const [startingRoute, setStartingRoute] = useState(false)
   const [cancelingRoute, setCancelingRoute] = useState(false)
   const [showMap, setShowMap] = useState(true)
@@ -171,6 +222,7 @@ export default function SoloRouteView({ onGoToHistory }) {
     rec.onstart = () => {
       setErrorMsg('')
       setListeningField(field)
+      playBeep(880, 90)
     }
 
     rec.onresult = (event) => {
@@ -246,6 +298,76 @@ export default function SoloRouteView({ onGoToHistory }) {
       },
     ])
     setStopInput('')
+    // Modo Rajada: dá bipe de confirmação e reabre o microfone automaticamente para o próximo endereço!
+    if (voiceBurstMode && speechSupported) {
+      playBeep(660, 70, 0)
+      playBeep(1046, 80, 85)
+      setTimeout(() => {
+        toggleVoiceInput('stop')
+      }, 220)
+    }
+  }
+
+  // Escuta baixas feitas diretamente pela Notificação Interativa do Service Worker (sem sair do Waze)
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return
+    const onSwMsg = (event) => {
+      if (event.data?.type === 'SOLO_ROUTE_UPDATED' && event.data.route) {
+        setActiveRoute(event.data.route)
+        if (event.data.route.all_stops_done && event.data.route.status !== 'completed') {
+          setShowClosingModal(true)
+        }
+      }
+    }
+    navigator.serviceWorker.addEventListener('message', onSwMsg)
+    return () => navigator.serviceWorker.removeEventListener('message', onSwMsg)
+  }, [])
+
+  // Mantém a notificação interativa atualizada com a próxima parada quando ativada
+  useEffect(() => {
+    if (!notifBarActive) return
+    if (!activeRoute || activeRoute.status !== 'active') {
+      sendSwMessage({ type: 'CLEAR_ACTIVE_STOP_NOTIFICATION' })
+      setNotifBarActive(false)
+      return
+    }
+    const nextPending = (activeRoute.stops || []).find((s) => s.status === 'pending')
+    if (nextPending) {
+      sendSwMessage({
+        type: 'SHOW_ACTIVE_STOP_NOTIFICATION',
+        payload: {
+          routeId: activeRoute.id,
+          stopIndex: nextPending.index,
+          totalStops: activeRoute.total_stops || activeRoute.stops.length,
+          address: nextPending.address,
+          lat: nextPending.lat,
+          lng: nextPending.lng,
+        },
+      })
+    } else {
+      sendSwMessage({ type: 'CLEAR_ACTIVE_STOP_NOTIFICATION' })
+    }
+  }, [notifBarActive, activeRoute])
+
+  const handleToggleNotifBar = async () => {
+    if (!notifSupported) {
+      setErrorMsg('Notificações interativas não são suportadas neste navegador.')
+      return
+    }
+    if (notifBarActive) {
+      setNotifBarActive(false)
+      await sendSwMessage({ type: 'CLEAR_ACTIVE_STOP_NOTIFICATION' })
+      return
+    }
+    let perm = Notification.permission
+    if (perm === 'default') {
+      perm = await Notification.requestPermission()
+    }
+    if (perm !== 'granted') {
+      setErrorMsg('Ative a permissão de Notificações no Chrome para usar a Barra Rápida no Waze.')
+      return
+    }
+    setNotifBarActive(true)
   }
 
   const addBulkStops = () => {
@@ -253,11 +375,47 @@ export default function SoloRouteView({ onGoToHistory }) {
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean)
-      .map((address) => ({ address, lat: null, lng: null }))
+      .map((address) => ({ address, lat: null, lng: null, packages_count: 1 }))
     if (lines.length > 0) {
       setStopsList((prev) => [...prev, ...lines])
       setBulkText('')
       setShowBulkPaste(false)
+    }
+  }
+
+  const handleImportRomaneioFile = async (e) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setImportingFile(true)
+    setErrorMsg('')
+    setImportFeedback('')
+    try {
+      const formData = new FormData()
+      formData.append('file', file)
+      const res = await fetchWithAuth('/api/solo-routes/parse-file', {
+        method: 'POST',
+        body: formData,
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(data.detail || 'Não foi possível importar o arquivo de romaneio')
+      }
+      const importedStops = data.stops || []
+      if (importedStops.length > 0) {
+        setStopsList((prev) => [...prev, ...importedStops])
+        if (!routeName.trim() && data.suggested_name) {
+          setRouteName(data.suggested_name)
+        }
+        const msg = data.total_packages > data.unique_stops
+          ? `📦 ${data.total_packages} pacotes lidos → agrupados automaticamente em ${data.unique_stops} paradas!`
+          : `📦 ${data.unique_stops} parada(s) importadas de "${data.filename}"!`
+        setImportFeedback(msg)
+      }
+    } catch (err) {
+      setErrorMsg(err.message)
+    } finally {
+      setImportingFile(false)
+      if (romaneioFileInputRef.current) romaneioFileInputRef.current.value = ''
     }
   }
 
@@ -360,6 +518,33 @@ export default function SoloRouteView({ onGoToHistory }) {
     }
   }
 
+  const handleEditRouteStops = async (payload) => {
+    if (!activeRoute) return
+    setEditingBusy(true)
+    setErrorMsg('')
+    try {
+      const { ok, json, error } = await fetchSafe(`/solo-routes/${activeRoute.id}/edit-stops`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      if (!ok || !json?.route) {
+        throw new Error(json?.detail || error || 'Não foi possível editar a rota')
+      }
+      setActiveRoute(json.route)
+      setShowAddStopBox(false)
+      setNewStopInput('')
+      setNewStopPicked(null)
+      setEditingStopIndex(null)
+      setEditStopInput('')
+      setEditStopPicked(null)
+    } catch (err) {
+      setErrorMsg(err.message)
+    } finally {
+      setEditingBusy(false)
+    }
+  }
+
   const handleFinishAndSave = async ({ revenue = 0, cost = 0 } = {}) => {
     if (!activeRoute) return
     setFinishing(true)
@@ -440,7 +625,7 @@ export default function SoloRouteView({ onGoToHistory }) {
     return (
       <div className="flex items-center justify-center py-20">
         <div className="text-center space-y-2">
-          <div className="w-10 h-10 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin mx-auto" />
+          <div className="w-10 h-10 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin mx-auto" />
           <p className="text-sm text-gray-500 dark:text-gray-400">Carregando Rota Rápida...</p>
         </div>
       </div>
@@ -452,7 +637,7 @@ export default function SoloRouteView({ onGoToHistory }) {
     return (
       <div className="max-w-2xl mx-auto space-y-5 pb-20 animate-fade-in">
         {/* Header */}
-        <div className="card-premium p-5 bg-gradient-to-br from-indigo-600 to-purple-700 text-white border-0">
+        <div className="card-premium p-5 bg-gradient-to-br from-emerald-600 to-emerald-700 text-white border-0">
           <div className="flex items-center justify-between gap-3">
             <div>
               <h2 className="text-xl font-black flex items-center gap-2">
@@ -486,8 +671,8 @@ export default function SoloRouteView({ onGoToHistory }) {
                 onClick={() => setVehicle('bike')}
                 className={`p-4 rounded-2xl border-2 flex flex-col items-center gap-1.5 transition ${
                   vehicle === 'bike'
-                    ? 'border-indigo-600 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 shadow-md'
-                    : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400'
+                    ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 shadow-md'
+                    : 'border-gray-200 dark:border-[#334155] text-gray-600 dark:text-gray-400'
                 }`}
               >
                 <Bike size={28} />
@@ -499,8 +684,8 @@ export default function SoloRouteView({ onGoToHistory }) {
                 onClick={() => setVehicle('car')}
                 className={`p-4 rounded-2xl border-2 flex flex-col items-center gap-1.5 transition ${
                   vehicle === 'car'
-                    ? 'border-indigo-600 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 shadow-md'
-                    : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400'
+                    ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 shadow-md'
+                    : 'border-gray-200 dark:border-[#334155] text-gray-600 dark:text-gray-400'
                 }`}
               >
                 <Car size={28} />
@@ -534,7 +719,7 @@ export default function SoloRouteView({ onGoToHistory }) {
                 type="button"
                 onClick={handleUseMyGps}
                 disabled={gpsLoading}
-                className="inline-flex items-center gap-1 text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+                className="inline-flex items-center gap-1 text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:underline"
               >
                 <Crosshair size={14} className={gpsLoading ? 'animate-spin' : ''} />
                 {gpsLoading ? 'Localizando...' : 'Usar meu GPS'}
@@ -562,7 +747,7 @@ export default function SoloRouteView({ onGoToHistory }) {
                   className={`px-3.5 rounded-xl flex items-center justify-center transition ${
                     listeningField === 'start'
                       ? 'bg-red-600 text-white animate-pulse'
-                      : 'bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-indigo-100'
+                      : 'bg-gray-100 dark:bg-[#1E293B] text-gray-700 dark:text-gray-200 hover:bg-emerald-100'
                   }`}
                 >
                   {listeningField === 'start' ? <MicOff size={18} /> : <Mic size={18} />}
@@ -573,22 +758,47 @@ export default function SoloRouteView({ onGoToHistory }) {
 
           {/* 4. Paradas da Rota */}
           <div className="card-premium p-4 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
                 3. Endereços das paradas ({stopsList.length})
               </label>
-              <button
-                type="button"
-                onClick={() => setShowBulkPaste((v) => !v)}
-                className="inline-flex items-center gap-1 text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
-              >
-                <ClipboardPaste size={14} />
-                {showBulkPaste ? 'Fechar lista' : 'Colar vários'}
-              </button>
+              <div className="flex items-center gap-3">
+                <input
+                  ref={romaneioFileInputRef}
+                  type="file"
+                  accept=".xlsx,.xls,.csv,.pdf"
+                  onChange={handleImportRomaneioFile}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={importingFile}
+                  onClick={() => romaneioFileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-[#10B981] hover:underline disabled:opacity-50"
+                >
+                  <FileSpreadsheet size={14} />
+                  {importingFile ? 'Lendo arquivo...' : 'Importar Romaneio'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowBulkPaste((v) => !v)}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-slate-500 dark:text-[#94A3B8] hover:text-[#10B981] hover:underline"
+                >
+                  <ClipboardPaste size={14} />
+                  {showBulkPaste ? 'Fechar lista' : 'Colar vários'}
+                </button>
+              </div>
             </div>
 
+            {importFeedback && (
+              <div className="rounded-xl bg-emerald-50 dark:bg-[#10B981]/15 border border-emerald-200 dark:border-[#10B981]/40 px-3 py-2 text-xs font-bold text-emerald-700 dark:text-[#10B981] flex items-center justify-between gap-2">
+                <span>{importFeedback}</span>
+                <button type="button" onClick={() => setImportFeedback('')} className="px-1">✕</button>
+              </div>
+            )}
+
             {showBulkPaste && (
-              <div className="space-y-2 p-3 rounded-xl bg-gray-50 dark:bg-gray-800/60">
+              <div className="space-y-2 p-3 rounded-xl bg-gray-50 dark:bg-[#1E293B]/60">
                 <textarea
                   rows={4}
                   className="input-premium text-sm"
@@ -616,23 +826,50 @@ export default function SoloRouteView({ onGoToHistory }) {
                 onEnterPress={addStop}
               />
               {speechSupported && (
-                <button
-                  type="button"
-                  onClick={() => toggleVoiceInput('stop')}
-                  title="Falar endereço da parada"
-                  className={`px-3.5 rounded-xl flex items-center justify-center transition ${
-                    listeningField === 'stop'
-                      ? 'bg-red-600 text-white animate-pulse'
-                      : 'bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-indigo-100'
-                  }`}
-                >
-                  {listeningField === 'stop' ? <MicOff size={18} /> : <Mic size={18} />}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => toggleVoiceInput('stop')}
+                    title="Falar endereço da parada"
+                    className={`px-3.5 rounded-xl flex items-center justify-center transition ${
+                      listeningField === 'stop'
+                        ? 'bg-red-600 text-white animate-pulse'
+                        : 'bg-gray-100 dark:bg-[#1E293B] text-gray-700 dark:text-gray-200 hover:bg-emerald-100'
+                    }`}
+                  >
+                    {listeningField === 'stop' ? <MicOff size={18} /> : <Mic size={18} />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (voiceBurstMode) {
+                        setVoiceBurstMode(false)
+                        if (recognitionRef.current) {
+                          try { recognitionRef.current.stop() } catch {}
+                        }
+                        setListeningField(null)
+                      } else {
+                        setVoiceBurstMode(true)
+                        if (listeningField !== 'stop') {
+                          toggleVoiceInput('stop')
+                        }
+                      }
+                    }}
+                    title="Modo Rajada: escolheu no autocomplete, bipa e já abre o microfone pro próximo"
+                    className={`px-2.5 rounded-xl text-[11px] font-black flex items-center justify-center gap-1 transition whitespace-nowrap ${
+                      voiceBurstMode
+                        ? 'bg-[#F59E0B] text-[#0F172A] shadow-md'
+                        : 'bg-slate-100 dark:bg-[#1E293B] text-slate-600 dark:text-[#94A3B8] border border-slate-200 dark:border-[#334155]'
+                    }`}
+                  >
+                    {voiceBurstMode ? '⏹ Rajada' : '🎙️ Rajada'}
+                  </button>
+                </>
               )}
               <button
                 type="button"
                 onClick={addStop}
-                className="px-4 rounded-xl bg-indigo-600 text-white font-bold hover:bg-indigo-700 flex items-center justify-center"
+                className="px-4 rounded-xl bg-emerald-600 text-white font-bold hover:bg-emerald-700 flex items-center justify-center"
               >
                 <Plus size={18} />
               </button>
@@ -649,15 +886,21 @@ export default function SoloRouteView({ onGoToHistory }) {
                 {stopsList.map((item, idx) => {
                   const addrText = typeof item === 'string' ? item : item.address
                   const hasCoords = typeof item === 'object' && item.lat != null
+                  const pkgCount = typeof item === 'object' ? (item.packages_count || 1) : 1
                   return (
                     <div
                       key={`${addrText}-${idx}`}
-                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-gray-50 dark:bg-gray-800/80 text-sm"
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-gray-50 dark:bg-[#1E293B]/80 text-sm"
                     >
                       <div className="flex items-center gap-2 min-w-0">
-                        <span className="w-6 h-6 rounded-full bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 text-xs font-bold flex items-center justify-center flex-shrink-0">
+                        <span className="w-6 h-6 rounded-full bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center justify-center flex-shrink-0">
                           {idx + 1}
                         </span>
+                        {pkgCount > 1 && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-[#F59E0B]/20 text-amber-700 dark:text-[#F59E0B] text-[10px] font-black flex-shrink-0">
+                            {pkgCount} pcts
+                          </span>
+                        )}
                         <span className="truncate text-gray-800 dark:text-gray-200">{addrText}</span>
                         {hasCoords && (
                           <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 flex-shrink-0">
@@ -682,7 +925,7 @@ export default function SoloRouteView({ onGoToHistory }) {
           {/* 5. Onde finalizar */}
           <div className="card-premium p-4 space-y-3">
             <label className="block text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 flex items-center gap-1.5">
-              <Flag size={14} className="text-purple-500" /> 4. Onde quer finalizar a rota?
+              <Flag size={14} className="text-emerald-500" /> 4. Onde quer finalizar a rota?
             </label>
             <div className="grid grid-cols-3 gap-2">
               {[
@@ -696,8 +939,8 @@ export default function SoloRouteView({ onGoToHistory }) {
                   onClick={() => setEndMode(opt.id)}
                   className={`py-2 px-2 rounded-xl text-xs font-bold border transition ${
                     endMode === opt.id
-                      ? 'border-indigo-600 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300'
-                      : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400'
+                      ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                      : 'border-gray-200 dark:border-[#334155] text-gray-600 dark:text-gray-400'
                   }`}
                 >
                   {opt.label}
@@ -728,7 +971,7 @@ export default function SoloRouteView({ onGoToHistory }) {
                     className={`px-3.5 rounded-xl flex items-center justify-center transition ${
                       listeningField === 'end'
                         ? 'bg-red-600 text-white animate-pulse'
-                        : 'bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-indigo-100'
+                        : 'bg-gray-100 dark:bg-[#1E293B] text-gray-700 dark:text-gray-200 hover:bg-emerald-100'
                     }`}
                   >
                     {listeningField === 'end' ? <MicOff size={18} /> : <Mic size={18} />}
@@ -747,7 +990,7 @@ export default function SoloRouteView({ onGoToHistory }) {
           <button
             type="submit"
             disabled={optimizing}
-            className="w-full py-4 rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white font-black text-base shadow-xl flex items-center justify-center gap-2 disabled:opacity-60 transition"
+            className="w-full py-4 rounded-2xl bg-gradient-to-r from-[#0F172A] via-[#1E293B] to-emerald-950 border border-emerald-500/30 hover:from-emerald-700 hover:to-emerald-700 text-white font-black text-base shadow-xl flex items-center justify-center gap-2 disabled:opacity-60 transition"
           >
             <Sparkles size={20} className={optimizing ? 'animate-spin' : ''} />
             {optimizing ? 'Calculando rota mais rápida...' : 'Otimizar Rota Agora'}
@@ -773,7 +1016,7 @@ export default function SoloRouteView({ onGoToHistory }) {
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300">
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300">
                 {activeRoute.vehicle === 'bike' ? <Bike size={13} /> : <Car size={13} />}
                 {activeRoute.vehicle === 'bike' ? 'Bicicleta' : 'Carro'}
               </span>
@@ -798,8 +1041,8 @@ export default function SoloRouteView({ onGoToHistory }) {
               title={showMap ? 'Ocultar mapa' : 'Mostrar mapa'}
               className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 transition ${
                 showMap
-                  ? 'bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300'
-                  : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300'
+                  ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-gray-100 dark:bg-[#1E293B] text-gray-600 dark:text-gray-300'
               }`}
             >
               <MapIcon size={14} /> Mapa
@@ -839,9 +1082,9 @@ export default function SoloRouteView({ onGoToHistory }) {
               ✅ {activeRoute.delivered_count || 0} • ❌ {activeRoute.failed_count || 0}
             </span>
           </div>
-          <div className="h-2.5 w-full rounded-full bg-gray-200 dark:bg-gray-800 overflow-hidden">
+          <div className="h-2.5 w-full rounded-full bg-gray-200 dark:bg-[#1E293B] overflow-hidden">
             <div
-              className="h-full bg-gradient-to-r from-indigo-500 to-emerald-500 transition-all duration-300"
+              className="h-full bg-gradient-to-r from-emerald-500 to-emerald-500 transition-all duration-300"
               style={{ width: `${progressPct}%` }}
             />
           </div>
@@ -869,12 +1112,12 @@ export default function SoloRouteView({ onGoToHistory }) {
 
       {/* Card em Destaque: Próxima Parada OU Rota Concluída */}
       {nextStop ? (
-        <div className="rounded-3xl p-5 bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white shadow-2xl border border-indigo-500/30 space-y-4">
+        <div className="rounded-3xl p-5 bg-gradient-to-br from-slate-900 via-emerald-950 to-slate-900 text-white shadow-2xl border border-emerald-500/30 space-y-4">
           <div className="flex items-center justify-between">
-            <span className="px-3 py-1 rounded-full bg-indigo-500/30 border border-indigo-400/40 text-xs font-black uppercase tracking-wider">
+            <span className="px-3 py-1 rounded-full bg-emerald-500/30 border border-emerald-400/40 text-xs font-black uppercase tracking-wider">
               Parada #{nextStop.index} de {totalStops}
             </span>
-            <span className="text-xs text-indigo-200 flex items-center gap-1">
+            <span className="text-xs text-emerald-200 flex items-center gap-1">
               <Clock size={13} /> Próxima da fila
             </span>
           </div>
@@ -955,7 +1198,7 @@ export default function SoloRouteView({ onGoToHistory }) {
             <button
               type="button"
               onClick={startFreshRoute}
-              className="py-3 rounded-xl bg-gray-200 dark:bg-gray-800 text-gray-800 dark:text-gray-200 font-bold text-sm"
+              className="py-3 rounded-xl bg-gray-200 dark:bg-[#1E293B] text-gray-800 dark:text-gray-200 font-bold text-sm"
             >
               Nova Rota
             </button>
@@ -963,7 +1206,7 @@ export default function SoloRouteView({ onGoToHistory }) {
               type="button"
               disabled={finishing}
               onClick={handleFinishAndSave}
-              className="py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm"
+              className="py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm"
             >
               {finishing ? 'Salvando...' : 'Ver no Histórico'}
             </button>
@@ -973,20 +1216,95 @@ export default function SoloRouteView({ onGoToHistory }) {
 
       {/* Lista Ordenada 1, 2, 3, 4... */}
       <div className="space-y-2">
-        <div className="flex items-center justify-between px-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
           <h3 className="text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
             Ordem Otimizada da Rota
           </h3>
           {activeRoute.status === 'active' && (
-            <button
-              type="button"
-              onClick={() => setShowClosingModal(true)}
-              className="text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
-            >
-              Finalizar e salvar no Histórico
-            </button>
+            <div className="flex items-center gap-3">
+              {notifSupported && (
+                <button
+                  type="button"
+                  onClick={handleToggleNotifBar}
+                  className={`inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-lg transition ${
+                    notifBarActive
+                      ? 'bg-[#10B981]/20 text-[#10B981]'
+                      : 'text-slate-500 dark:text-[#94A3B8] hover:text-[#10B981]'
+                  }`}
+                  title="Mantém notificação com botões Entregue e Waze na barra do Android"
+                >
+                  {notifBarActive ? <Bell size={13} /> : <BellOff size={13} />}
+                  {notifBarActive ? 'Barra Waze ON' : 'Barra Waze'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddStopBox((v) => !v)
+                  setEditingStopIndex(null)
+                }}
+                className="inline-flex items-center gap-1 text-xs font-bold text-[#10B981] hover:underline"
+              >
+                <Plus size={14} /> Adicionar parada
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowClosingModal(true)}
+                className="text-xs font-bold text-slate-500 dark:text-[#94A3B8] hover:text-[#10B981] hover:underline"
+              >
+                Finalizar rota
+              </button>
+            </div>
           )}
         </div>
+
+        {/* Painel inline: Adicionar nova parada à rota ativa */}
+        {showAddStopBox && activeRoute.status === 'active' && (
+          <div className="card-premium p-3.5 space-y-2.5 border border-[#10B981]/50 animate-fade-in">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-black uppercase text-[#10B981]">Nova parada (reotimiza automaticamente)</span>
+              <button
+                type="button"
+                onClick={() => { setShowAddStopBox(false); setNewStopInput(''); setNewStopPicked(null) }}
+                className="text-slate-400 hover:text-slate-600 p-1"
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <div className="flex gap-2">
+              <AddressAutocompleteInput
+                placeholder="Digite rua, número e bairro..."
+                value={newStopInput}
+                biasCoords={{ lat: activeRoute.start_lat, lng: activeRoute.start_lng }}
+                onChange={(val) => {
+                  setNewStopInput(val)
+                  setNewStopPicked(null)
+                }}
+                onSelectSuggestion={(item) => {
+                  setNewStopInput(item.address)
+                  setNewStopPicked(item)
+                }}
+              />
+              <button
+                type="button"
+                disabled={editingBusy || !newStopInput.trim()}
+                onClick={() =>
+                  handleEditRouteStops({
+                    action: 'add',
+                    address: newStopPicked?.address || newStopInput.trim(),
+                    lat: newStopPicked?.lat ?? null,
+                    lng: newStopPicked?.lng ?? null,
+                    bairro: newStopPicked?.bairro || '',
+                    cep: newStopPicked?.cep || '',
+                  })
+                }
+                className="px-4 rounded-xl bg-[#10B981] hover:bg-[#059669] text-[#0F172A] font-black text-xs disabled:opacity-50 whitespace-nowrap"
+              >
+                {editingBusy ? '...' : 'Incluir'}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Ponto de Partida */}
         <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 flex items-center gap-2.5 text-xs">
@@ -1006,12 +1324,12 @@ export default function SoloRouteView({ onGoToHistory }) {
               key={stop.index}
               className={`p-3.5 rounded-2xl border transition ${
                 isCurrent
-                  ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/40 shadow-md'
+                  ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40 shadow-md'
                   : isDelivered
                   ? 'border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/40 dark:bg-emerald-950/20 opacity-80'
                   : isFailed
                   ? 'border-rose-200 dark:border-rose-900/50 bg-rose-50/40 dark:bg-rose-950/20 opacity-85'
-                  : 'border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900'
+                  : 'border-gray-200 dark:border-[#334155] bg-white dark:bg-[#0F172A]'
               }`}
             >
               <div className="flex items-start gap-3">
@@ -1022,17 +1340,102 @@ export default function SoloRouteView({ onGoToHistory }) {
                       : isFailed
                       ? 'bg-rose-500 text-white'
                       : isCurrent
-                      ? 'bg-indigo-600 text-white ring-4 ring-indigo-500/20'
-                      : 'bg-gray-200 dark:bg-gray-800 text-gray-700 dark:text-gray-300'
+                      ? 'bg-emerald-600 text-white ring-4 ring-emerald-500/20'
+                      : 'bg-gray-200 dark:bg-[#1E293B] text-gray-700 dark:text-gray-300'
                   }`}
                 >
                   {stop.index}
                 </div>
 
                 <div className="flex-1 min-w-0">
-                  <p className={`text-sm font-bold ${isDelivered ? 'line-through text-gray-500' : 'text-gray-900 dark:text-white'}`}>
-                    {stop.address}
-                  </p>
+                  <div className="flex items-start justify-between gap-2">
+                    <p className={`text-sm font-bold ${isDelivered ? 'line-through text-gray-500' : 'text-gray-900 dark:text-white'}`}>
+                      {stop.address}
+                      {stop.packages_count > 1 && (
+                        <span className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded-md bg-[#F59E0B]/20 text-amber-700 dark:text-[#F59E0B] text-[10px] font-black">
+                          {stop.packages_count} pcts
+                        </span>
+                      )}
+                    </p>
+                    {stop.status === 'pending' && activeRoute.status === 'active' && (
+                      <div className="flex items-center gap-1 flex-shrink-0">
+                        <button
+                          type="button"
+                          disabled={editingBusy}
+                          onClick={() => {
+                            setEditingStopIndex(editingStopIndex === stop.index ? null : stop.index)
+                            setEditStopInput(stop.address || '')
+                            setEditStopPicked(null)
+                          }}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-[#10B981] hover:bg-slate-100 dark:hover:bg-[#1E293B]"
+                          title="Corrigir endereço"
+                        >
+                          <Pencil size={13} />
+                        </button>
+                        {stops.length > 1 && (
+                          <button
+                            type="button"
+                            disabled={editingBusy}
+                            onClick={() => {
+                              if (window.confirm(`Remover a parada #${stop.index} (${stop.address})?`)) {
+                                handleEditRouteStops({ action: 'remove', stop_index: stop.index })
+                              }
+                            }}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                            title="Remover parada"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Editor inline do endereço da parada */}
+                  {editingStopIndex === stop.index && (
+                    <div className="mt-2 p-2.5 rounded-xl bg-slate-50 dark:bg-[#1E293B] border border-[#10B981]/50 space-y-2 animate-fade-in">
+                      <AddressAutocompleteInput
+                        placeholder="Digite o endereço correto (rua, número, bairro)..."
+                        value={editStopInput}
+                        biasCoords={{ lat: activeRoute.start_lat, lng: activeRoute.start_lng }}
+                        onChange={(val) => {
+                          setEditStopInput(val)
+                          setEditStopPicked(null)
+                        }}
+                        onSelectSuggestion={(item) => {
+                          setEditStopInput(item.address)
+                          setEditStopPicked(item)
+                        }}
+                      />
+                      <div className="flex gap-2 justify-end">
+                        <button
+                          type="button"
+                          onClick={() => setEditingStopIndex(null)}
+                          className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-500 hover:bg-slate-200 dark:hover:bg-[#0F172A]"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="button"
+                          disabled={editingBusy || !editStopInput.trim()}
+                          onClick={() =>
+                            handleEditRouteStops({
+                              action: 'update',
+                              stop_index: stop.index,
+                              address: editStopPicked?.address || editStopInput.trim(),
+                              lat: editStopPicked?.lat ?? null,
+                              lng: editStopPicked?.lng ?? null,
+                              bairro: editStopPicked?.bairro ?? null,
+                              cep: editStopPicked?.cep ?? null,
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-[#10B981] hover:bg-[#059669] text-[#0F172A] text-xs font-black disabled:opacity-50"
+                        >
+                          {editingBusy ? 'Salvando...' : 'Salvar e reotimizar'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   {isFailed && stop.failure_reason && (
                     <p className="text-xs text-rose-600 dark:text-rose-400 font-semibold mt-0.5">
                       Motivo: {stop.failure_reason}
@@ -1071,7 +1474,7 @@ export default function SoloRouteView({ onGoToHistory }) {
                       <button
                         type="button"
                         onClick={() => handleMarkStop(stop.index, 'pending')}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 text-xs font-semibold hover:bg-gray-200"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-[#1E293B] text-gray-600 dark:text-gray-300 text-xs font-semibold hover:bg-gray-200"
                       >
                         <RotateCcw size={12} /> Desfazer
                       </button>
@@ -1085,11 +1488,11 @@ export default function SoloRouteView({ onGoToHistory }) {
 
         {/* Ponto Final (se configurado) */}
         {activeRoute.end_address && (
-          <div className="px-3.5 py-2.5 rounded-xl bg-purple-50 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-900 flex items-center justify-between gap-2 text-xs">
+          <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 flex items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 min-w-0">
-              <Flag size={15} className="text-purple-600 flex-shrink-0" />
-              <span className="font-bold text-purple-800 dark:text-purple-300">FIM:</span>
-              <span className="truncate text-purple-900 dark:text-purple-200">{activeRoute.end_address}</span>
+              <Flag size={15} className="text-emerald-600 flex-shrink-0" />
+              <span className="font-bold text-emerald-800 dark:text-emerald-300">FIM:</span>
+              <span className="truncate text-emerald-900 dark:text-emerald-200">{activeRoute.end_address}</span>
             </div>
             <button
               type="button"
@@ -1120,7 +1523,7 @@ export default function SoloRouteView({ onGoToHistory }) {
       {/* Modal de Motivo de Insucesso */}
       {failureModalStop && (
         <div className="fixed inset-0 bg-black/60 z-50 flex items-end sm:items-center justify-center p-4 backdrop-blur-sm">
-          <div className="bg-white dark:bg-gray-900 rounded-3xl p-5 w-full max-w-sm shadow-2xl space-y-3">
+          <div className="bg-white dark:bg-[#0F172A] rounded-3xl p-5 w-full max-w-sm shadow-2xl space-y-3">
             <h3 className="text-base font-black text-gray-900 dark:text-white">
               Motivo do insucesso — Parada #{failureModalStop.index}
             </h3>
@@ -1131,7 +1534,7 @@ export default function SoloRouteView({ onGoToHistory }) {
                   key={reason}
                   type="button"
                   onClick={() => handleMarkStop(failureModalStop.index, 'failed', reason)}
-                  className="w-full text-left px-3.5 py-2.5 rounded-xl bg-gray-100 dark:bg-gray-800 hover:bg-rose-100 dark:hover:bg-rose-900/40 text-sm font-semibold text-gray-800 dark:text-gray-200 transition"
+                  className="w-full text-left px-3.5 py-2.5 rounded-xl bg-gray-100 dark:bg-[#1E293B] hover:bg-rose-100 dark:hover:bg-rose-900/40 text-sm font-semibold text-gray-800 dark:text-gray-200 transition"
                 >
                   {reason}
                 </button>

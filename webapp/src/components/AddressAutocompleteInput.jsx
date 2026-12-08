@@ -147,22 +147,22 @@ export default function AddressAutocompleteInput({
         {loading && (
           <Loader2
             size={16}
-            className="animate-spin text-indigo-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
+            className="animate-spin text-emerald-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
           />
         )}
       </div>
 
       {open && suggestions.length > 0 && (
-        <ul className="absolute left-0 right-0 top-full mt-1.5 z-[999] max-h-72 overflow-y-auto rounded-2xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 shadow-2xl divide-y divide-gray-100 dark:divide-gray-800">
+        <ul className="absolute left-0 right-0 top-full mt-1.5 z-[999] max-h-72 overflow-y-auto rounded-2xl bg-white dark:bg-[#0F172A] border border-gray-200 dark:border-[#334155] shadow-2xl divide-y divide-gray-100 dark:divide-gray-800">
           {suggestions.map((item, idx) => (
             <li key={`${item.lat}-${item.lng}-${idx}`}>
               <button
                 type="button"
                 onClick={() => handlePick(item)}
-                className="w-full text-left px-3.5 py-2.5 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 active:bg-indigo-100 flex items-start gap-2.5 transition"
+                className="w-full text-left px-3.5 py-2.5 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 active:bg-emerald-100 flex items-start gap-2.5 transition"
               >
-                <div className="w-7 h-7 rounded-full bg-indigo-50 dark:bg-indigo-950/60 flex items-center justify-center flex-shrink-0 mt-0.5">
-                  <MapPin size={14} className="text-indigo-600 dark:text-indigo-400" />
+                <div className="w-7 h-7 rounded-full bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center flex-shrink-0 mt-0.5">
+                  <MapPin size={14} className="text-emerald-600 dark:text-emerald-400" />
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-bold text-gray-900 dark:text-white leading-snug">
@@ -177,7 +177,7 @@ export default function AddressAutocompleteInput({
                       </span>
                     )}
                     {item.cep && (
-                      <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300">
+                      <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-gray-100 dark:bg-[#1E293B] text-gray-700 dark:text-gray-300">
                         CEP {item.cep}
                       </span>
                     )}

@@ -12,7 +12,7 @@ export default function AnalyticsPage() {
   return (
     <div className="space-y-6 pb-20 container-responsive p-responsive">
       {/* Header */}
-      <div className="bg-gradient-to-r from-blue-600 to-purple-600 rounded-lg p-8 text-white shadow-lg container-responsive p-responsive">
+      <div className="bg-gradient-to-r from-blue-600 to-emerald-600 rounded-lg p-8 text-white shadow-lg container-responsive p-responsive">
         <div className="flex items-center gap-4 mb-4">
           <Activity size={40} />
           <div>

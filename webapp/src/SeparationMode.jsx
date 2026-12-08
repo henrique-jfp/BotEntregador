@@ -15,6 +15,7 @@ const COLOR_NAMES = {
     '#FF1493': 'ROSA-ESCURO', '#EF4444': 'VERMELHO', '#22C55E': 'VERDE',
     '#3B82F6': 'AZUL', '#EAB308': 'AMARELO', '#EC4899': 'ROSA',
     '#A855F7': 'ROXO', '#F97316': 'LARANJA', '#06B6D4': 'CIANO',
+    '#10B981': 'ESMERALDA', '#F59E0B': 'ÂMBAR', '#8B5CF6': 'VIOLETA',
 };
 
 function getColorName(hex) {
@@ -449,9 +450,9 @@ export default function SeparationMode() {
   };
 
   return (
-    <div className="h-full flex flex-col bg-gray-50 dark:bg-gray-900 overflow-hidden">
+    <div className="h-full flex flex-col bg-gray-50 dark:bg-[#0F172A] overflow-hidden">
       {/* Header Compacto */}
-      <div className={`bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 shadow-sm z-10 ${isMobile ? 'px-4 py-3' : 'px-6 py-4'}`}>
+      <div className={`bg-white dark:bg-[#1E293B] border-b border-gray-200 dark:border-[#334155] shadow-sm z-10 ${isMobile ? 'px-4 py-3' : 'px-6 py-4'}`}>
         <div className="flex justify-between items-center gap-3">
           <div className="flex-1 min-w-0">
             <h1 className={`font-bold flex items-center gap-2 text-gray-900 dark:text-white ${isMobile ? 'text-lg' : 'text-xl'}`}>
@@ -540,12 +541,12 @@ export default function SeparationMode() {
           <div className={`h-full flex ${isMobile ? 'flex-col' : 'flex-row'}`}>
             
             {/* Scanner Panel */}
-            <div className={`bg-white dark:bg-gray-800 flex flex-col ${
-              isMobile ? 'flex-1' : isTablet ? 'w-2/5 border-r border-gray-200 dark:border-gray-700' : 'w-1/3 border-r border-gray-200 dark:border-gray-700'
+            <div className={`bg-white dark:bg-[#1E293B] flex flex-col ${
+              isMobile ? 'flex-1' : isTablet ? 'w-2/5 border-r border-gray-200 dark:border-[#334155]' : 'w-1/3 border-r border-gray-200 dark:border-[#334155]'
             }`}>
               
               {/* Mode Toggle */}
-              <div className="p-4 border-b border-gray-100 dark:border-gray-700">
+              <div className="p-4 border-b border-gray-100 dark:border-[#334155]">
                 <div className="flex bg-gray-100 dark:bg-gray-700 rounded-xl p-1">
                   <button 
                     onClick={() => setScanMode('barcode')} 
@@ -585,7 +586,7 @@ export default function SeparationMode() {
                         ref={inputRef}
                         value={barcodeInput}
                         onChange={e => setBarcodeInput(e.target.value)} 
-                        className="w-full h-16 text-center text-2xl font-mono tracking-widest bg-gray-50 dark:bg-gray-900 border-2 border-primary-500 rounded-xl focus:ring-4 focus:ring-primary-500/20 outline-none text-gray-900 dark:text-white"
+                        className="w-full h-16 text-center text-2xl font-mono tracking-widest bg-gray-50 dark:bg-[#0F172A] border-2 border-primary-500 rounded-xl focus:ring-4 focus:ring-primary-500/20 outline-none text-gray-900 dark:text-white"
                         placeholder="• • • • • • •"
                         autoComplete="off"
                         autoFocus
@@ -711,7 +712,7 @@ export default function SeparationMode() {
                   isMobile ? (
                     /* BANNER FLUTUANTE MOBILE */
                     <div 
-                      className="bg-white dark:bg-gray-800 rounded-2xl shadow-[0_10px_40px_rgba(0,0,0,0.5)] border-l-8 overflow-hidden flex items-stretch"
+                      className="bg-white dark:bg-[#1E293B] rounded-2xl shadow-[0_10px_40px_rgba(0,0,0,0.5)] border-l-8 overflow-hidden flex items-stretch"
                       style={{ borderLeftColor: lastScanned.route_color }}
                     >
                       <div className="flex-1 p-3 pl-4">
@@ -734,7 +735,7 @@ export default function SeparationMode() {
                             </span>
                           </div>
                           
-                          <div className="flex-1 border-l border-gray-200 dark:border-gray-700 pl-3">
+                          <div className="flex-1 border-l border-gray-200 dark:border-[#334155] pl-3">
                             <p className="text-xs font-medium text-gray-600 dark:text-gray-300 line-clamp-2">
                               {lastScanned.address}
                             </p>
@@ -789,7 +790,7 @@ export default function SeparationMode() {
 
         {/* MANAGE VIEW */}
         {viewMode === 'manage' && (
-          <div className={`h-full overflow-y-auto ${isMobile ? 'p-4' : 'p-6'} bg-gray-50 dark:bg-gray-900`}>
+          <div className={`h-full overflow-y-auto ${isMobile ? 'p-4' : 'p-6'} bg-gray-50 dark:bg-[#0F172A]`}>
             {routes.length === 0 ? (
               <div className="flex flex-col items-center justify-center h-full text-center py-12">
                 <Truck size={64} className="text-gray-300 dark:text-gray-600 mb-4" />
@@ -799,7 +800,7 @@ export default function SeparationMode() {
             ) : (
               <div className={`grid gap-4 max-w-7xl mx-auto ${isMobile ? 'grid-cols-1' : isTablet ? 'grid-cols-2' : 'grid-cols-3'}`}>
                 {routes.map(route => (
-                  <div key={route.id} className="bg-white dark:bg-gray-800 rounded-2xl p-5 border border-gray-200 dark:border-gray-700 shadow-sm">
+                  <div key={route.id} className="bg-white dark:bg-[#1E293B] rounded-2xl p-5 border border-gray-200 dark:border-[#334155] shadow-sm">
                     <div className="flex items-center gap-4 mb-5">
                       <div 
                         className="w-14 h-14 rounded-2xl flex items-center justify-center font-bold text-white text-xl shadow-lg" 
@@ -851,7 +852,7 @@ function BadgeStatus({ status }) {
     pending: 'bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300',
     separating: 'bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400',
     ready: 'bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400',
-    in_transit: 'bg-indigo-100 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 animate-pulse',
+    in_transit: 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 animate-pulse',
     completed: 'bg-green-100 dark:bg-green-900/30 text-green-600 dark:text-green-400'
   };
 

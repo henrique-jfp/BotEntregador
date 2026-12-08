@@ -234,7 +234,7 @@ async def get_session_state():
     """
     session = session_manager.get_current_session()
     
-    if not session:
+    if not session or session.is_finalized:
         return {
             "active": False,
             "session_id": None,

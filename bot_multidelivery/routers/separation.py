@@ -7,6 +7,29 @@ from pydantic import BaseModel
 from bot_multidelivery.session import session_manager
 from bot_multidelivery.persistence import data_store
 from bot_multidelivery.services.barcode_separator import barcode_separator
+from bot_multidelivery.services.solo_route_service import get_active_solo_route
+
+# Rastreamento em memória de códigos já bipados em Rotas Rápidas Shopee (route_id -> set(codes))
+_SOLO_SCANNED_CODES = {}
+
+
+def _get_separable_solo_route():
+    """
+    Retorna a Rota Rápida ativa APENAS se ela possuir códigos de rastreio Shopee
+    (tracking_codes). Rotas rápidas manuais/digitadas sem rastreio NÃO entram na separação.
+    """
+    solo = get_active_solo_route()
+    if not solo:
+        return None, {}
+    code_map = {}
+    for stop in (solo.get("stops") or []):
+        for code in (stop.get("tracking_codes") or []):
+            clean = str(code or "").strip().upper()
+            if clean:
+                code_map[clean] = stop
+    if not code_map:
+        return None, {}
+    return solo, code_map
 
 # Logger DEVE ser definido antes do try-except
 logger = logging.getLogger(__name__)
@@ -33,11 +56,37 @@ async def start_separation_session():
     Retorna dados da sessão atual ativa.
     """
     try:
-        # Usar sessão ativa atual
+        # Usar sessão ativa atual de romaneio
         active_session = session_manager.get_active_session()
-        
+        has_active_romaneio = bool(
+            active_session
+            and active_session.routes
+            and not all(route.status == "completed" for route in active_session.routes)
+        )
+
+        # Se não houver sessão de romaneio ativa, verifica se há Rota Rápida Shopee (com rastreio)
+        if not has_active_romaneio:
+            solo, code_map = _get_separable_solo_route()
+            if solo and code_map:
+                scanned_set = _SOLO_SCANNED_CODES.setdefault(solo["id"], set())
+                total_codes = len(code_map)
+                scanned_count = len(scanned_set)
+                progress = int((scanned_count / total_codes) * 100) if total_codes > 0 else 0
+                return {
+                    "success": True,
+                    "session": {
+                        "id": f"solo:{solo['id']}",
+                        "source": "rapida_shopee",
+                        "route_name": solo.get("name") or "Rota Rápida Shopee",
+                        "total_packages": total_codes,
+                        "scanned_packages": scanned_count,
+                        "progress": progress,
+                        "completed": progress >= 100,
+                    },
+                }
+
         if not active_session:
-            # Retornar estado vazio se não há sessão
+            # Retornar estado vazio se não há sessão nem Rota Rápida Shopee
             return {
                 "success": True,
                 "session": {
@@ -97,6 +146,9 @@ async def skip_separation_session():
     try:
         active_session = session_manager.get_active_session()
         barcode_separator.clear()
+        solo, _ = _get_separable_solo_route()
+        if solo:
+            _SOLO_SCANNED_CODES.pop(solo["id"], None)
         return {
             "success": True,
             "skipped": True,
@@ -121,47 +173,77 @@ async def scan_barcode(request: ScanRequest):
     barcode = request.barcode.strip() if request.barcode else ""
     
     try:
-        active_session = session_manager.get_active_session()
-        
-        if not active_session:
-            raise HTTPException(status_code=404, detail="Nenhuma sessão ativa")
-        
-        if not active_session.routes:
-            raise HTTPException(status_code=400, detail="Nenhuma rota importada")
-        
         if not barcode:
             raise HTTPException(status_code=400, detail="Código de barras não informado")
-        
-        # Garante que o modo separação está ativo e alinhado com a sessão atual
-        if (not barcode_separator.active) or (barcode_separator.session_id != active_session.session_id):
-            barcode_separator.start_separation_mode(active_session)
 
-        # Busca assignment direto
-        assignment = barcode_separator.assignments.get(barcode.strip().upper())
-        if assignment:
-            barcode_separator.scanned.add(assignment.package_id)
+        code_upper = barcode.strip().upper()
+        active_session = session_manager.get_active_session()
+        has_active_romaneio = bool(active_session and active_session.routes)
 
-            total_points = len(barcode_separator.assignments)
-            scanned_points = len(barcode_separator.scanned)
-            progress = int((scanned_points / total_points) * 100) if total_points > 0 else 0
+        # 1. Tenta localizar na sessão de Romaneio (se houver ativa)
+        if has_active_romaneio:
+            if (not barcode_separator.active) or (barcode_separator.session_id != active_session.session_id):
+                barcode_separator.start_separation_mode(active_session)
 
-            return {
-                "status": "found",
-                "message": "✅ Pacote encontrado!",
-                "route_color": assignment.color,
-                "route_name": assignment.color_name,
-                "deliverer": assignment.deliverer_name,
-                "sequence": assignment.position,
-                "total_in_route": assignment.total_in_route,
-                "address": assignment.address,
-                "progress": {
-                    "scanned": scanned_points,
-                    "total": total_points,
-                    "percentage": progress
-                },
-                "completed": completed
-            }
-        
+            assignment = barcode_separator.assignments.get(code_upper)
+            if assignment:
+                barcode_separator.scanned.add(assignment.package_id)
+
+                total_points = len(barcode_separator.assignments)
+                scanned_points = len(barcode_separator.scanned)
+                progress = int((scanned_points / total_points) * 100) if total_points > 0 else 0
+                completed = progress >= 100
+
+                return {
+                    "status": "found",
+                    "message": "✅ Pacote encontrado!",
+                    "route_color": assignment.color,
+                    "route_name": assignment.color_name,
+                    "deliverer": assignment.deliverer_name,
+                    "sequence": assignment.position,
+                    "total_in_route": assignment.total_in_route,
+                    "address": assignment.address,
+                    "progress": {
+                        "scanned": scanned_points,
+                        "total": total_points,
+                        "percentage": progress
+                    },
+                    "completed": completed
+                }
+
+        # 2. Tenta localizar na Rota Rápida Shopee (APENAS se tiver tracking_codes)
+        solo, code_map = _get_separable_solo_route()
+        if solo and code_map:
+            stop = code_map.get(code_upper)
+            if stop:
+                scanned_set = _SOLO_SCANNED_CODES.setdefault(solo["id"], set())
+                scanned_set.add(code_upper)
+                total_codes = len(code_map)
+                scanned_count = len(scanned_set)
+                progress = int((scanned_count / total_codes) * 100) if total_codes > 0 else 0
+                completed = progress >= 100
+                total_stops = len(solo.get("stops") or [])
+
+                return {
+                    "status": "found",
+                    "message": f"✅ Parada #{stop.get('index')} encontrada!",
+                    "route_color": "#10B981",
+                    "route_name": f"PARADA #{stop.get('index')} • ROTA RÁPIDA",
+                    "deliverer": solo.get("name") or "Rota Rápida Shopee",
+                    "sequence": stop.get("index", 1),
+                    "total_in_route": total_stops,
+                    "address": stop.get("address", ""),
+                    "progress": {
+                        "scanned": scanned_count,
+                        "total": total_codes,
+                        "percentage": progress,
+                    },
+                    "completed": completed,
+                }
+
+        if not has_active_romaneio and not solo:
+            raise HTTPException(status_code=404, detail="Nenhuma sessão ativa ou Rota Rápida Shopee com código de rastreio")
+
         # Não encontrado
         logger.warning(f"⚠️ Código {barcode} não encontrado")
         return {

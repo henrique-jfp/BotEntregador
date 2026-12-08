@@ -144,8 +144,8 @@ export default function TeamView() {
               {/* Avatar */}
               <div className={`w-12 h-12 rounded-xl flex items-center justify-center font-bold text-lg flex-shrink-0 ${
                 member.is_partner 
-                  ? 'bg-gradient-to-br from-purple-500 to-indigo-600 text-white shadow-lg shadow-purple-500/30' 
-                  : 'bg-gradient-to-br from-primary-500 to-purple-600 text-white shadow-lg shadow-primary-500/30'
+                  ? 'bg-gradient-to-br from-[#10B981] to-[#059669] text-white shadow-lg shadow-emerald-500/30' 
+                  : 'bg-gradient-to-br from-primary-500 to-emerald-600 text-white shadow-lg shadow-primary-500/30'
               }`}>
                 {member.name.substring(0, 1).toUpperCase()}
               </div>
@@ -155,7 +155,7 @@ export default function TeamView() {
                 <div className="flex items-center gap-2 mb-1">
                   <h3 className="font-bold text-gray-900 dark:text-white truncate">{member.name}</h3>
                   {member.is_partner && (
-                    <span className="badge bg-purple-100 dark:bg-purple-900/30 text-purple-600 dark:text-purple-400 border-purple-200 dark:border-purple-700 text-[10px] px-2">
+                    <span className="badge bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-700 text-[10px] px-2">
                       <Star size={10} className="fill-current" /> SÓCIO
                     </span>
                   )}
@@ -177,9 +177,9 @@ export default function TeamView() {
       {/* Modal de Detalhes do Membro */}
       {showMemberModal && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 backdrop-blur-sm animate-fade-in">
-          <div className="bg-white dark:bg-gray-900 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
+          <div className="bg-white dark:bg-[#0F172A] rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
             {/* Header do Modal */}
-            <div className={`p-6 text-white ${showMemberModal.is_partner ? 'bg-gradient-to-r from-purple-600 to-indigo-600' : 'bg-gradient-to-r from-primary-600 to-purple-600'}`}>
+            <div className={`p-6 text-white ${showMemberModal.is_partner ? 'bg-gradient-to-r from-[#0F172A] via-[#1E293B] to-emerald-950 border border-emerald-500/30' : 'bg-gradient-to-r from-primary-600 to-emerald-600'}`}>
               <div className="flex items-start justify-between">
                 <div className="flex items-center gap-4">
                   <div className="w-16 h-16 rounded-xl bg-white/20 backdrop-blur-sm flex items-center justify-center font-bold text-2xl">
@@ -209,18 +209,18 @@ export default function TeamView() {
             <div className="p-6 space-y-4">
               {/* Stats Grid */}
               <div className="grid grid-cols-2 gap-3">
-                <div className="bg-gray-50 dark:bg-gray-800 p-4 rounded-xl">
+                <div className="bg-gray-50 dark:bg-[#1E293B] p-4 rounded-xl">
                   <p className="text-xs text-gray-500 dark:text-gray-400 uppercase font-medium mb-1">WhatsApp</p>
                   <p className="font-mono font-bold text-gray-900 dark:text-white">{showMemberModal.whatsapp_phone || 'Não cadastrado'}</p>
                 </div>
-                <div className="bg-gray-50 dark:bg-gray-800 p-4 rounded-xl">
+                <div className="bg-gray-50 dark:bg-[#1E293B] p-4 rounded-xl">
                   <p className="text-xs text-gray-500 dark:text-gray-400 uppercase font-medium mb-1">Entregas</p>
                   <p className="font-bold text-green-600 dark:text-green-400 text-xl">{showMemberModal.deliveries || 0}</p>
                 </div>
               </div>
               
               {/* Acesso PWA (Telefone + PIN) */}
-              <form onSubmit={handleUpdateMemberAccess} className="space-y-3 bg-gray-50 dark:bg-gray-800/70 p-4 rounded-xl">
+              <form onSubmit={handleUpdateMemberAccess} className="space-y-3 bg-gray-50 dark:bg-[#1E293B]/70 p-4 rounded-xl">
                 <div className="flex items-center justify-between">
                   <p className="text-xs font-bold uppercase text-gray-600 dark:text-gray-300">Acesso no App (PWA)</p>
                   <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${showMemberModal.has_pin ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' : 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300'}`}>
@@ -277,7 +277,7 @@ export default function TeamView() {
       {/* Modal Add */}
       {showModal && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
-          <div className="bg-white dark:bg-gray-900 rounded-2xl p-6 w-full max-w-sm shadow-2xl animate-fade-in">
+          <div className="bg-white dark:bg-[#0F172A] rounded-2xl p-6 w-full max-w-sm shadow-2xl animate-fade-in">
             <h3 className="text-lg font-bold mb-4 text-gray-900 dark:text-white">Novo Entregador</h3>
             <form onSubmit={handleAdd} className="space-y-4">
               <div>
@@ -319,7 +319,7 @@ export default function TeamView() {
                 />
               </div>
 
-              <div className="flex items-center gap-3 pt-2 p-3 bg-gray-50 dark:bg-gray-800 rounded-xl">
+              <div className="flex items-center gap-3 pt-2 p-3 bg-gray-50 dark:bg-[#1E293B] rounded-xl">
                 <input 
                   type="checkbox" 
                   id="is_partner"

@@ -389,6 +389,8 @@ class SessionManager:
             session.is_finalized = True
             session.finalized_at = datetime.now()
             session.current_step = 'completed'
+            if self.current_session_id == session.session_id:
+                self.current_session_id = None
             self._auto_save(session)
 
     def rename_session(self, session_name: str, session_id: Optional[str] = None) -> Optional[DailySession]:

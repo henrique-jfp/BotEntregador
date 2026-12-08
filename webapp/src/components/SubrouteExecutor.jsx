@@ -128,7 +128,7 @@ export default function SubrouteExecutor({
   return (
     <div className="space-y-4 pb-24 animate-fade-in">
       {/* Top Bar */}
-      <div className="bg-white dark:bg-gray-800 rounded-2xl p-4 border border-gray-200 dark:border-gray-700 shadow-sm space-y-3">
+      <div className="bg-white dark:bg-[#1E293B] rounded-2xl p-4 border border-gray-200 dark:border-[#334155] shadow-sm space-y-3">
         <div className="flex items-center justify-between gap-2">
           <button
             onClick={onBack}
@@ -165,11 +165,11 @@ export default function SubrouteExecutor({
       </div>
 
       {/* Mapa Interativo (mesmo da Rota Rápida) */}
-      <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 overflow-hidden shadow-sm">
+      <div className="bg-white dark:bg-[#1E293B] rounded-2xl border border-gray-200 dark:border-[#334155] overflow-hidden shadow-sm">
         <button
           type="button"
           onClick={() => setShowMap((v) => !v)}
-          className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-bold text-gray-600 dark:text-gray-300 bg-gray-50 dark:bg-gray-800/80 border-b border-gray-100 dark:border-gray-700"
+          className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-bold text-gray-600 dark:text-gray-300 bg-gray-50 dark:bg-[#1E293B]/80 border-b border-gray-100 dark:border-[#334155]"
         >
           <span className="flex items-center gap-1.5">
             <MapPin size={14} className="text-blue-600" />
@@ -188,7 +188,7 @@ export default function SubrouteExecutor({
 
       {/* Card Destaque: Próxima Parada */}
       {nextPendingStop && (
-        <div className="bg-gradient-to-br from-blue-600 to-indigo-700 text-white rounded-2xl p-4 shadow-lg space-y-3">
+        <div className="bg-gradient-to-br from-[#0F172A] via-[#1E293B] to-emerald-950 border border-emerald-500/30 text-white rounded-2xl p-4 shadow-lg space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-black uppercase tracking-wider bg-white/20 px-2.5 py-0.5 rounded-full">
               Próxima Parada #{nextPendingStop.index}
@@ -272,7 +272,7 @@ export default function SubrouteExecutor({
                   ? 'bg-emerald-50/70 dark:bg-emerald-900/15 border-emerald-200 dark:border-emerald-800/40 opacity-75'
                   : isFailed
                   ? 'bg-red-50/70 dark:bg-red-900/15 border-red-200 dark:border-red-800/40 opacity-80'
-                  : 'bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700'
+                  : 'bg-white dark:bg-[#1E293B] border-gray-200 dark:border-[#334155]'
               }`}
             >
               <div className="flex items-start justify-between gap-2">
@@ -342,7 +342,7 @@ export default function SubrouteExecutor({
               </div>
 
               {failingStopId === stop.id && stop.id !== nextPendingStop?.id && (
-                <div className="mt-2 pt-2 border-t border-gray-100 dark:border-gray-700 flex flex-wrap gap-1.5">
+                <div className="mt-2 pt-2 border-t border-gray-100 dark:border-[#334155] flex flex-wrap gap-1.5">
                   {FAILURE_REASONS.map((reason) => (
                     <button
                       key={reason}

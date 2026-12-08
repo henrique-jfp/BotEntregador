@@ -131,13 +131,13 @@ export default function SoloRouteMap({ route, nextStopIndex = null }) {
   return (
     <div
       style={{ height: '300px', width: '100%', position: 'relative', zIndex: 1 }}
-      className="rounded-2xl overflow-hidden border border-gray-200 dark:border-gray-700"
+      className="rounded-2xl overflow-hidden border border-gray-200 dark:border-[#334155]"
     >
       <button
         type="button"
         onClick={() => fitTriggerRef.current && fitTriggerRef.current()}
         title="Enquadrar rota inteira"
-        className="absolute top-2.5 right-2.5 z-[400] px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-gray-900/95 text-gray-800 dark:text-white text-xs font-bold shadow-md border border-gray-200 dark:border-gray-700 flex items-center gap-1 hover:bg-indigo-50"
+        className="absolute top-2.5 right-2.5 z-[400] px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-[#0F172A]/95 text-gray-800 dark:text-white text-xs font-bold shadow-md border border-gray-200 dark:border-[#334155] flex items-center gap-1 hover:bg-emerald-50"
       >
         <Maximize2 size={13} /> Ver rota toda
       </button>

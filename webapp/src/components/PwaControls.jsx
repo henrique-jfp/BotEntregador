@@ -100,7 +100,7 @@ export default function PwaControls({ showPush = true, compact = false }) {
         <button
           type="button"
           onClick={installApp}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow hover:bg-indigo-700 transition"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow hover:bg-emerald-700 transition"
         >
           <Download size={14} />
           Instalar App
@@ -134,7 +134,7 @@ export default function PwaControls({ showPush = true, compact = false }) {
       )}
 
       {feedback && (
-        <span className="text-xs font-medium text-indigo-600 dark:text-indigo-300">{feedback}</span>
+        <span className="text-xs font-medium text-emerald-600 dark:text-emerald-300">{feedback}</span>
       )}
     </div>
   )

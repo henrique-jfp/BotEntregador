@@ -441,7 +441,7 @@ export default function CreativeMode({ sessionId, sessionBase, onSaved, initialB
       )}
       
       {/* MOBILE TOGGLE (Floating) */}
-      <div className="md:hidden flex bg-white dark:bg-gray-800 p-1 rounded-full shadow-xl border border-gray-200 dark:border-gray-700 absolute bottom-24 left-1/2 -translate-x-1/2 z-[1001] w-48">
+      <div className="md:hidden flex bg-white dark:bg-[#1E293B] p-1 rounded-full shadow-xl border border-gray-200 dark:border-[#334155] absolute bottom-24 left-1/2 -translate-x-1/2 z-[1001] w-48">
           <button 
               onClick={() => setMobileView('list')}
               className={`flex-1 flex items-center justify-center gap-2 py-2 rounded-full text-xs font-bold transition-all ${mobileView === 'list' ? 'bg-blue-600 text-white shadow-md' : 'text-gray-500'}`}
@@ -457,10 +457,10 @@ export default function CreativeMode({ sessionId, sessionBase, onSaved, initialB
       </div>
 
       {/* LEFT PANEL - LIST */}
-      <div className={`w-full md:w-1/3 flex flex-col bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm overflow-hidden h-full ${mobileView === 'map' ? 'hidden md:flex' : 'flex'}`}>
+      <div className={`w-full md:w-1/3 flex flex-col bg-white dark:bg-[#1E293B] rounded-xl border border-gray-200 dark:border-[#334155] shadow-sm overflow-hidden h-full ${mobileView === 'map' ? 'hidden md:flex' : 'flex'}`}>
         
         {/* Palette */}
-        <div className="p-3 border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50">
+        <div className="p-3 border-b border-gray-200 dark:border-[#334155] bg-gray-50 dark:bg-[#1E293B]/50">
            <div className="flex items-center justify-between mb-2">
                <span className="font-bold text-gray-700 dark:text-gray-300 text-[10px] md:text-xs flex items-center gap-1 uppercase tracking-wider">
                    <Palette size={14}/> Pincel de Rotas
@@ -488,27 +488,27 @@ export default function CreativeMode({ sessionId, sessionBase, onSaved, initialB
              ))}
            </div>
            <div className="grid grid-cols-4 gap-2 mt-3 text-center">
-             <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-100 dark:border-gray-700 py-1">
+             <div className="bg-white dark:bg-[#1E293B] rounded-lg border border-gray-100 dark:border-[#334155] py-1">
                <p className="text-[9px] text-gray-400 font-bold uppercase">Total</p>
                <p className="text-xs font-black text-gray-700 dark:text-gray-200">{routeStats.total}</p>
              </div>
-             <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-100 dark:border-gray-700 py-1">
+             <div className="bg-white dark:bg-[#1E293B] rounded-lg border border-gray-100 dark:border-[#334155] py-1">
                <p className="text-[9px] text-gray-400 font-bold uppercase">Filtro</p>
                <p className="text-xs font-black text-blue-600">{routeStats.filtered}</p>
              </div>
-             <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-100 dark:border-gray-700 py-1">
+             <div className="bg-white dark:bg-[#1E293B] rounded-lg border border-gray-100 dark:border-[#334155] py-1">
                <p className="text-[9px] text-gray-400 font-bold uppercase">Sem rota</p>
                <p className="text-xs font-black text-amber-600">{routeStats.unassigned}</p>
              </div>
-             <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-100 dark:border-gray-700 py-1">
+             <div className="bg-white dark:bg-[#1E293B] rounded-lg border border-gray-100 dark:border-[#334155] py-1">
                <p className="text-[9px] text-gray-400 font-bold uppercase">Selecion.</p>
-               <p className="text-xs font-black text-purple-600">{routeStats.selected}</p>
+               <p className="text-xs font-black text-emerald-600">{routeStats.selected}</p>
              </div>
            </div>
         </div>
 
         {/* Filters */}
-        <div className="p-3 border-b border-gray-200 dark:border-gray-700 space-y-3 bg-white dark:bg-gray-800">
+        <div className="p-3 border-b border-gray-200 dark:border-[#334155] space-y-3 bg-white dark:bg-[#1E293B]">
             <div>
                 <p className="text-[10px] font-bold text-gray-400 uppercase mb-1 flex items-center gap-1"><Search size={12}/> Buscar</p>
                 <input
@@ -575,7 +575,7 @@ export default function CreativeMode({ sessionId, sessionBase, onSaved, initialB
                         />
                         <button 
                             onClick={() => setGroupProximityMode(proximityMode === 'anchor' ? 'selection' : 'anchor')}
-                            className={`absolute right-2 top-1/2 -translate-y-1/2 ${proximityMode === 'selection' ? 'text-purple-600' : 'text-gray-400'}`}
+                            className={`absolute right-2 top-1/2 -translate-y-1/2 ${proximityMode === 'selection' ? 'text-emerald-600' : 'text-gray-400'}`}
                         >
                             {proximityMode === 'selection' ? <Crosshair size={14}/> : <MapPin size={14}/>}
                         </button>
@@ -601,7 +601,7 @@ export default function CreativeMode({ sessionId, sessionBase, onSaved, initialB
                 <button
                     onClick={handlePaintSelected}
                     disabled={selectedIds.size === 0}
-                    className="text-[10px] font-black rounded-lg border border-purple-200 dark:border-purple-800 bg-purple-50 dark:bg-purple-900/20 text-purple-700 dark:text-purple-300 py-2 flex items-center justify-center gap-1 disabled:opacity-40"
+                    className="text-[10px] font-black rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-300 py-2 flex items-center justify-center gap-1 disabled:opacity-40"
                 >
                     <Palette size={14}/> Pintar seleção
                 </button>
@@ -616,7 +616,7 @@ export default function CreativeMode({ sessionId, sessionBase, onSaved, initialB
 
             <button
                 onClick={handleClearFilters}
-                className="w-full text-[10px] font-black rounded-lg border border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-300 py-2 hover:bg-gray-50 dark:hover:bg-gray-700"
+                className="w-full text-[10px] font-black rounded-lg border border-gray-200 dark:border-[#334155] text-gray-500 dark:text-gray-300 py-2 hover:bg-gray-50 dark:hover:bg-gray-700"
             >
                 Resetar filtros
             </button>
@@ -630,11 +630,11 @@ export default function CreativeMode({ sessionId, sessionBase, onSaved, initialB
         </div>
 
         {/* List Content */}
-        <div className="flex-1 overflow-y-auto p-2 space-y-3 bg-gray-50/50 dark:bg-gray-900/40">
+        <div className="flex-1 overflow-y-auto p-2 space-y-3 bg-gray-50/50 dark:bg-[#0F172A]/40">
             {Object.entries(groupedPackages).map(([groupName, pkgs]) => (
                 <div key={groupName} className="space-y-1">
                     {groupMode !== 'none' && (
-                        <div className="sticky top-0 z-20 flex items-center justify-between bg-white/90 dark:bg-gray-800/90 backdrop-blur-md px-3 py-2 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 mb-2">
+                        <div className="sticky top-0 z-20 flex items-center justify-between bg-white/90 dark:bg-[#1E293B]/90 backdrop-blur-md px-3 py-2 rounded-xl shadow-sm border border-gray-100 dark:border-[#334155] mb-2">
                            <div className="flex items-center gap-2 overflow-hidden flex-1">
                                <button onClick={() => toggleGroupCollapse(groupName)} className="text-gray-500">
                                    {collapsedGroups.has(groupName) ? <ChevronRight size={16}/> : <ChevronDown size={16}/>}
@@ -659,7 +659,7 @@ export default function CreativeMode({ sessionId, sessionBase, onSaved, initialB
                             ref={el => listRef.current[pkg.id] = el}
                             onClick={() => handleToggleSelect(pkg.id)}
                             className={`group p-2.5 rounded-xl border transition-all cursor-pointer flex gap-3 items-center
-                                ${selectedIds.has(pkg.id) ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-400' : 'bg-white dark:bg-gray-800 border-gray-100 dark:border-gray-700 hover:border-gray-300'}
+                                ${selectedIds.has(pkg.id) ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-400' : 'bg-white dark:bg-[#1E293B] border-gray-100 dark:border-[#334155] hover:border-gray-300'}
                             `}
                         >
                             <div className="flex-shrink-0">
@@ -674,7 +674,7 @@ export default function CreativeMode({ sessionId, sessionBase, onSaved, initialB
                             </div>
                             <div className="flex items-center gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity md:opacity-100">
                                 <button onClick={(e) => { e.stopPropagation(); setAnchorId(pkg.id); setGroupProximityMode('anchor'); }} className="p-1 hover:text-blue-600 text-gray-400"><MapPin size={16}/></button>
-                                <button onClick={(e) => { e.stopPropagation(); handleQuickPaint(pkg.id); }} className="w-6 h-6 rounded-full border-2 border-white dark:border-gray-700 shadow-sm" style={{ backgroundColor: pkg.assignedColor || '#f3f4f6' }}></button>
+                                <button onClick={(e) => { e.stopPropagation(); handleQuickPaint(pkg.id); }} className="w-6 h-6 rounded-full border-2 border-white dark:border-[#334155] shadow-sm" style={{ backgroundColor: pkg.assignedColor || '#f3f4f6' }}></button>
                             </div>
                         </div>
                     ))}
@@ -682,7 +682,7 @@ export default function CreativeMode({ sessionId, sessionBase, onSaved, initialB
             ))}
         </div>
         
-        <div className="p-4 border-t border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
+        <div className="p-4 border-t border-gray-200 dark:border-[#334155] bg-white dark:bg-[#1E293B]">
            <div className="mb-2 text-center">
                <p className="text-[10px] text-blue-500 font-bold flex items-center justify-center gap-1">
                    <Navigation2 size={10}/> O Despachaí irá sequenciar as entregas automaticamente
@@ -699,7 +699,7 @@ export default function CreativeMode({ sessionId, sessionBase, onSaved, initialB
       </div>
 
       {/* RIGHT PANEL - MAP */}
-      <div className={`w-full md:w-2/3 bg-gray-100 dark:bg-gray-900 rounded-xl overflow-hidden relative shadow-inner border border-gray-200 dark:border-gray-700 h-[75vh] md:h-full min-h-[420px] ${mobileView === 'list' ? 'hidden md:block' : 'block'}`}>
+      <div className={`w-full md:w-2/3 bg-gray-100 dark:bg-[#0F172A] rounded-xl overflow-hidden relative shadow-inner border border-gray-200 dark:border-[#334155] h-[75vh] md:h-full min-h-[420px] ${mobileView === 'list' ? 'hidden md:block' : 'block'}`}>
         <MapContainer center={mapCenter} zoom={13} style={{ height: '100%', minHeight: '420px', width: '100%', zIndex: 10 }}>
             <LayersControl position="topright">
                 <LayersControl.BaseLayer name="Mapa Suave" checked>
@@ -764,7 +764,7 @@ export default function CreativeMode({ sessionId, sessionBase, onSaved, initialB
         </MapContainer>
         
         {/* Help Overlay (Desktop Only) */}
-        <div className="hidden md:block absolute bottom-4 left-4 z-[1000] bg-white/95 dark:bg-gray-800/95 p-3 rounded-xl shadow-lg border border-gray-200 dark:border-gray-700 text-[10px] pointer-events-none">
+        <div className="hidden md:block absolute bottom-4 left-4 z-[1000] bg-white/95 dark:bg-[#1E293B]/95 p-3 rounded-xl shadow-lg border border-gray-200 dark:border-[#334155] text-[10px] pointer-events-none">
             <p className="font-black text-gray-400 mb-1 flex items-center gap-1 tracking-tighter uppercase"><Navigation2 size={10}/> Navegação Inteligente</p>
             <p className="text-gray-500 font-medium">Use as camadas no topo para alternar entre Satélite e Mapa Suave.</p>
         </div>

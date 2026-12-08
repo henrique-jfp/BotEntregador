@@ -111,8 +111,8 @@ export default function HeatmapView() {
       <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-900 dark:to-gray-800 flex items-center justify-center">
         <div className="text-center">
           <div className="relative w-16 h-16 mx-auto mb-4">
-            <div className="absolute inset-0 rounded-full border-4 border-purple-200 dark:border-purple-900"></div>
-            <div className="absolute inset-0 rounded-full border-4 border-purple-600 border-t-transparent animate-spin"></div>
+            <div className="absolute inset-0 rounded-full border-4 border-emerald-200 dark:border-emerald-900"></div>
+            <div className="absolute inset-0 rounded-full border-4 border-emerald-600 border-t-transparent animate-spin"></div>
           </div>
           <h3 className="text-lg font-semibold text-gray-900 dark:text-white">Carregando mapa...</h3>
         </div>
@@ -128,7 +128,7 @@ export default function HeatmapView() {
         <div className="mb-4 sm:mb-6">
           <div className="flex items-center justify-between flex-wrap gap-3">
             <div className="flex items-center gap-3">
-              <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-br from-purple-600 to-indigo-600 flex items-center justify-center shadow-lg shadow-purple-500/25">
+              <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-br from-[#0F172A] via-[#1E293B] to-emerald-950 border border-emerald-500/30 flex items-center justify-center shadow-lg shadow-emerald-500/25">
                 <MapPin className="w-6 h-6 sm:w-7 sm:h-7 text-white" />
               </div>
               <div>
@@ -145,7 +145,7 @@ export default function HeatmapView() {
               <select
                 value={days}
                 onChange={(e) => setDays(Number(e.target.value))}
-                className="h-9 sm:h-10 px-3 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-sm font-medium text-gray-700 dark:text-gray-300 shadow-sm"
+                className="h-9 sm:h-10 px-3 rounded-xl border border-gray-200 dark:border-[#334155] bg-white dark:bg-[#1E293B] text-sm font-medium text-gray-700 dark:text-gray-300 shadow-sm"
               >
                 <option value={7}>7 dias</option>
                 <option value={15}>15 dias</option>
@@ -155,7 +155,7 @@ export default function HeatmapView() {
               <button
                 onClick={loadData}
                 disabled={loading}
-                className="h-9 w-9 sm:h-10 sm:w-10 rounded-xl bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 flex items-center justify-center hover:bg-gray-50 dark:hover:bg-gray-700 shadow-sm transition-colors"
+                className="h-9 w-9 sm:h-10 sm:w-10 rounded-xl bg-white dark:bg-[#1E293B] border border-gray-200 dark:border-[#334155] flex items-center justify-center hover:bg-gray-50 dark:hover:bg-gray-700 shadow-sm transition-colors"
               >
                 <RefreshCw className={`w-4 h-4 text-gray-600 dark:text-gray-400 ${loading ? 'animate-spin' : ''}`} />
               </button>
@@ -165,10 +165,10 @@ export default function HeatmapView() {
 
         {/* Stats Cards - Design Premium Moderno */}
         <div className="grid grid-cols-3 gap-2 sm:gap-4 mb-4 sm:mb-6">
-          <div className="bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl p-3 sm:p-5 shadow-lg border border-gray-100 dark:border-gray-700">
+          <div className="bg-white dark:bg-[#1E293B] rounded-xl sm:rounded-2xl p-3 sm:p-5 shadow-lg border border-gray-100 dark:border-[#334155]">
             <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3">
-              <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg sm:rounded-xl bg-purple-100 dark:bg-purple-900/30 flex items-center justify-center">
-                <Target className="w-4 h-4 sm:w-5 sm:h-5 text-purple-600 dark:text-purple-400" />
+              <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg sm:rounded-xl bg-emerald-100 dark:bg-emerald-900/30 flex items-center justify-center">
+                <Target className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-600 dark:text-emerald-400" />
               </div>
               <div>
                 <p className="text-lg sm:text-2xl font-bold text-gray-900 dark:text-white">{data?.total_deliveries || 0}</p>
@@ -177,7 +177,7 @@ export default function HeatmapView() {
             </div>
           </div>
           
-          <div className="bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl p-3 sm:p-5 shadow-lg border border-gray-100 dark:border-gray-700">
+          <div className="bg-white dark:bg-[#1E293B] rounded-xl sm:rounded-2xl p-3 sm:p-5 shadow-lg border border-gray-100 dark:border-[#334155]">
             <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3">
               <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg sm:rounded-xl bg-emerald-100 dark:bg-emerald-900/30 flex items-center justify-center">
                 <Zap className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-600 dark:text-emerald-400" />
@@ -189,7 +189,7 @@ export default function HeatmapView() {
             </div>
           </div>
           
-          <div className="bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl p-3 sm:p-5 shadow-lg border border-gray-100 dark:border-gray-700">
+          <div className="bg-white dark:bg-[#1E293B] rounded-xl sm:rounded-2xl p-3 sm:p-5 shadow-lg border border-gray-100 dark:border-[#334155]">
             <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3">
               <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg sm:rounded-xl bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center">
                 <MapPin className="w-4 h-4 sm:w-5 sm:h-5 text-blue-600 dark:text-blue-400" />
@@ -209,7 +209,7 @@ export default function HeatmapView() {
               🗺️ MAPA SVG - ESTILO WAR/RISK
               ===================================================== */}
           <div className="lg:col-span-2">
-            <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-lg border border-gray-100 dark:border-gray-700 overflow-hidden">
+            <div className="bg-white dark:bg-[#1E293B] rounded-2xl shadow-lg border border-gray-100 dark:border-[#334155] overflow-hidden">
               {/* Container do Mapa */}
               <div className="relative bg-white p-2">
                 <ZonaSulWarMap
@@ -227,13 +227,13 @@ export default function HeatmapView() {
               ===================================================== */}
           <div className="lg:col-span-1">
             {selectedBairro ? (
-              <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-lg border border-gray-100 dark:border-gray-700 overflow-hidden sticky top-4">
+              <div className="bg-white dark:bg-[#1E293B] rounded-2xl shadow-lg border border-gray-100 dark:border-[#334155] overflow-hidden sticky top-4">
                 {/* Header Premium */}
-                <div className="p-5 bg-gradient-to-r from-purple-600 to-indigo-600">
+                <div className="p-5 bg-gradient-to-r from-[#0F172A] via-[#1E293B] to-emerald-950 border border-emerald-500/30">
                   <div className="flex items-center justify-between">
                     <div>
                       <h3 className="text-xl font-bold text-white">{selectedBairro}</h3>
-                      <p className="text-sm text-purple-200">Zona Sul • Rio de Janeiro</p>
+                      <p className="text-sm text-emerald-200">Zona Sul • Rio de Janeiro</p>
                     </div>
                     <button 
                       onClick={() => setSelectedBairro(null)}
@@ -246,15 +246,15 @@ export default function HeatmapView() {
 
                 {detailLoading ? (
                   <div className="p-8 text-center">
-                    <RefreshCw className="w-8 h-8 text-purple-600 mx-auto mb-3 animate-spin" />
+                    <RefreshCw className="w-8 h-8 text-emerald-600 mx-auto mb-3 animate-spin" />
                     <p className="text-sm text-gray-500 dark:text-gray-400">Carregando...</p>
                   </div>
                 ) : bairroDetail && (
                   <div className="p-5 space-y-5">
                     {/* Métricas Premium */}
                     <div className="grid grid-cols-2 gap-3">
-                      <div className="bg-purple-50 dark:bg-purple-900/20 rounded-xl p-4">
-                        <TrendingUp className="w-5 h-5 text-purple-600 mb-2" />
+                      <div className="bg-emerald-50 dark:bg-emerald-900/20 rounded-xl p-4">
+                        <TrendingUp className="w-5 h-5 text-emerald-600 mb-2" />
                         <p className="text-xl font-bold text-gray-900 dark:text-white">{bairroDetail.total_deliveries}</p>
                         <p className="text-xs text-gray-500 dark:text-gray-400">Entregas</p>
                       </div>
@@ -268,14 +268,14 @@ export default function HeatmapView() {
                     {/* Top Entregadores */}
                     <div>
                       <h4 className="font-semibold text-gray-900 dark:text-white mb-3 flex items-center gap-2">
-                        <Users className="w-4 h-4 text-purple-500" />
+                        <Users className="w-4 h-4 text-emerald-500" />
                         Top Entregadores
                       </h4>
                       <div className="space-y-2">
                         {(bairroDetail.top_deliverers || []).slice(0, 3).map((d, idx) => (
                           <div 
                             key={idx} 
-                            className="flex items-center justify-between p-3 rounded-xl bg-gradient-to-r from-purple-50 to-indigo-50 dark:from-purple-900/20 dark:to-indigo-900/20"
+                            className="flex items-center justify-between p-3 rounded-xl bg-gradient-to-r from-emerald-50 to-emerald-50 dark:from-emerald-900/20 dark:to-emerald-900/20"
                           >
                             <div className="flex items-center gap-3">
                               <span className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center ${
@@ -318,9 +318,9 @@ export default function HeatmapView() {
               </div>
             ) : (
               /* Estado vazio Premium */
-              <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-lg border border-gray-100 dark:border-gray-700 p-8 text-center sticky top-4">
-                <div className="w-16 h-16 rounded-full bg-purple-100 dark:bg-purple-900/30 flex items-center justify-center mx-auto mb-4">
-                  <MapPin className="w-8 h-8 text-purple-600 dark:text-purple-400" />
+              <div className="bg-white dark:bg-[#1E293B] rounded-2xl shadow-lg border border-gray-100 dark:border-[#334155] p-8 text-center sticky top-4">
+                <div className="w-16 h-16 rounded-full bg-emerald-100 dark:bg-emerald-900/30 flex items-center justify-center mx-auto mb-4">
+                  <MapPin className="w-8 h-8 text-emerald-600 dark:text-emerald-400" />
                 </div>
                 <h3 className="font-semibold text-gray-900 dark:text-white mb-2">Selecione um Território</h3>
                 <p className="text-sm text-gray-500 dark:text-gray-400">Clique em um bairro no mapa para ver estatísticas detalhadas de entregas.</p>
@@ -328,9 +328,9 @@ export default function HeatmapView() {
             )}
 
             {/* Ranking Premium */}
-            <div className="mt-4 bg-white dark:bg-gray-800 rounded-2xl shadow-lg border border-gray-100 dark:border-gray-700 p-5">
+            <div className="mt-4 bg-white dark:bg-[#1E293B] rounded-2xl shadow-lg border border-gray-100 dark:border-[#334155] p-5">
               <h4 className="font-semibold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-purple-500" />
+                <TrendingUp className="w-4 h-4 text-emerald-500" />
                 Top 5 Territórios
               </h4>
               <div className="space-y-2">
@@ -341,7 +341,7 @@ export default function HeatmapView() {
                     <div 
                       key={nome}
                       onClick={() => loadBairroDetail(nome)}
-                      className="flex items-center justify-between p-3 rounded-xl bg-gray-50 dark:bg-gray-700/50 hover:bg-purple-50 dark:hover:bg-purple-900/20 cursor-pointer transition-colors group"
+                      className="flex items-center justify-between p-3 rounded-xl bg-gray-50 dark:bg-gray-700/50 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 cursor-pointer transition-colors group"
                     >
                       <div className="flex items-center gap-3">
                         <span className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center ${
@@ -359,7 +359,7 @@ export default function HeatmapView() {
                           <p className="text-sm font-bold text-gray-900 dark:text-white">{stats.volume}</p>
                           <p className="text-xs text-emerald-600 dark:text-emerald-400">{stats.success_rate}%</p>
                         </div>
-                        <ChevronRight className="w-4 h-4 text-gray-400 group-hover:text-purple-600 transition-colors" />
+                        <ChevronRight className="w-4 h-4 text-gray-400 group-hover:text-emerald-600 transition-colors" />
                       </div>
                     </div>
                   ))}

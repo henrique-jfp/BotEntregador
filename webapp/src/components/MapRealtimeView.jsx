@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { Maximize, Minimize } from 'lucide-react';
+import { Maximize, Minimize, Crosshair, RefreshCw, MapPin } from 'lucide-react';
+import { CARTO_VOYAGER_TILES } from '../lib/mapTiles';
 
 /**
  * MapRealtimeView
@@ -157,9 +158,11 @@ export default function MapRealtimeView({ sessionId }) {
 
     // Criar mapa
     if (!map.current) {
-      map.current = L.map(mapContainer.current).setView([-23.5505, -46.6333], 12);
-      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        attribution: '© OpenStreetMap contributors'
+      map.current = L.map(mapContainer.current, { zoomControl: false }).setView([-22.9068, -43.1729], 13);
+      L.control.zoom({ position: 'bottomright' }).addTo(map.current);
+      L.tileLayer(CARTO_VOYAGER_TILES, {
+        attribution: '© OpenStreetMap © CARTO',
+        maxZoom: 19,
       }).addTo(map.current);
       markersLayer.current = L.layerGroup().addTo(map.current);
     }
@@ -173,15 +176,16 @@ export default function MapRealtimeView({ sessionId }) {
     const group = new L.FeatureGroup();
     markersById.current = {};
       mapData.points.forEach(point => {
+      if (!point.lat || !point.lng) return;
       const marker = L.circleMarker(
         [point.lat, point.lng],
         {
-          radius: 8,
+          radius: 9,
           fillColor: point.color,
-          color: '#000',
+          color: '#0F172A',
           weight: 2,
           opacity: 1,
-          fillOpacity: 0.8
+          fillOpacity: 0.92
         }
       );
 
@@ -207,7 +211,13 @@ export default function MapRealtimeView({ sessionId }) {
     });
 
     if (group.getLayers().length > 0) {
-      map.current.fitBounds(group.getBounds().pad(0.1));
+      const bounds = group.getBounds();
+      setTimeout(() => {
+        try {
+          map.current?.invalidateSize({ animate: false });
+          map.current?.fitBounds(bounds.pad(0.12), { maxZoom: 16 });
+        } catch (e) {}
+      }, 120);
     }
 
     // Delegação de clique para botões dentro dos popups (marcar entrega)
@@ -409,12 +419,21 @@ export default function MapRealtimeView({ sessionId }) {
     }
   };
 
+  const handleRecenter = () => {
+    if (!map.current || !mapData?.points?.length) return;
+    const valid = mapData.points.filter((p) => p.lat && p.lng);
+    if (valid.length === 0) return;
+    const bounds = L.latLngBounds(valid.map((p) => [p.lat, p.lng]));
+    map.current.invalidateSize({ animate: false });
+    map.current.fitBounds(bounds.pad(0.12), { maxZoom: 16 });
+  };
+
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-96">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500 mx-auto mb-4"></div>
-          <p>Carregando mapa...</p>
+      <div className="flex items-center justify-center h-72">
+        <div className="text-center space-y-3">
+          <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-[#10B981] mx-auto" />
+          <p className="text-sm font-medium text-slate-500 dark:text-[#94A3B8]">Carregando mapa ao vivo...</p>
         </div>
       </div>
     );
@@ -422,19 +441,20 @@ export default function MapRealtimeView({ sessionId }) {
 
   if (error) {
     return (
-      <div className="bg-red-50 border border-red-200 rounded-lg p-4">
-        <h3 className="font-semibold text-red-800">Erro ao carregar mapa</h3>
-        <p className="text-red-700 text-sm">{error}</p>
-        <div className="mt-3 flex flex-wrap gap-2">
+      <div className="card-premium p-6 text-center space-y-3 animate-fade-in">
+        <MapPin size={32} className="mx-auto text-[#10B981]" />
+        <h3 className="font-black text-base text-slate-900 dark:text-[#F8FAFC]">Nenhuma rota ativa no mapa</h3>
+        <p className="text-xs text-slate-500 dark:text-[#94A3B8]">{error}</p>
+        <div className="flex flex-wrap justify-center gap-2 pt-1">
           <button
-            onClick={() => window.location.reload()}
-            className="px-3 py-2 bg-red-600 text-white text-xs rounded-lg font-semibold"
+            onClick={() => loadInitialMap()}
+            className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0F172A] text-slate-700 dark:text-[#F8FAFC] text-xs font-bold border border-slate-200 dark:border-[#334155] flex items-center gap-1.5"
           >
-            Tentar novamente
+            <RefreshCw size={14} /> Atualizar
           </button>
           <a
             href="/?tab=analysis"
-            className="px-3 py-2 bg-white text-red-700 text-xs rounded-lg font-semibold border border-red-200"
+            className="px-4 py-2.5 rounded-xl bg-[#10B981] hover:bg-[#059669] text-[#0F172A] text-xs font-bold"
           >
             Ir para Roteirização
           </a>
@@ -445,19 +465,20 @@ export default function MapRealtimeView({ sessionId }) {
 
   if (emptyState) {
     return (
-      <div className="bg-amber-50 border border-amber-200 rounded-lg p-5">
-        <h3 className="font-semibold text-amber-800">Mapa ainda não disponível</h3>
-        <p className="text-amber-700 text-sm mt-1">{emptyState}</p>
-        <div className="mt-3 flex flex-wrap gap-2">
+      <div className="card-premium p-6 text-center space-y-3 animate-fade-in">
+        <MapPin size={32} className="mx-auto text-[#F59E0B]" />
+        <h3 className="font-black text-base text-slate-900 dark:text-[#F8FAFC]">Mapa ainda não disponível</h3>
+        <p className="text-xs text-slate-500 dark:text-[#94A3B8]">{emptyState}</p>
+        <div className="flex flex-wrap justify-center gap-2 pt-1">
           <a
             href="/?tab=analysis"
-            className="px-3 py-2 bg-amber-600 text-white text-xs rounded-lg font-semibold"
+            className="px-4 py-2.5 rounded-xl bg-[#10B981] hover:bg-[#059669] text-[#0F172A] text-xs font-bold"
           >
             Otimizar rotas agora
           </a>
           <button
-            onClick={() => window.location.reload()}
-            className="px-3 py-2 bg-white text-amber-700 text-xs rounded-lg font-semibold border border-amber-200"
+            onClick={() => loadInitialMap()}
+            className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-[#0F172A] text-slate-700 dark:text-[#F8FAFC] text-xs font-bold border border-slate-200 dark:border-[#334155]"
           >
             Recarregar
           </button>
@@ -466,76 +487,75 @@ export default function MapRealtimeView({ sessionId }) {
     );
   }
 
+  const deliveredTotal = mapData.points.filter(p => p.status === 'delivered').length;
+
   return (
-    <div className="space-y-4" ref={viewContainerRef}>
-      {/* Indicador de conexão WebSocket */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2 text-sm">
-          <div className={`w-3 h-3 rounded-full ${wsConnected ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`}></div>
-          <span className="font-medium">
-            {wsConnected ? '🟢 Mapa ao vivo' : `🔴 Desconectado ${reconnectAttempt > 0 ? `(Tentando reconectar...)` : ''}`}
+    <div className="space-y-3 pb-24 animate-fade-in" ref={viewContainerRef}>
+      {/* Barra superior compacta mobile-first: Status ao vivo + KPIs */}
+      <div className="card-premium p-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className={`w-2.5 h-2.5 rounded-full ${wsConnected ? 'bg-[#10B981] animate-pulse-soft' : 'bg-rose-500'}`} />
+          <span className="text-xs font-bold text-slate-800 dark:text-[#F8FAFC]">
+            {wsConnected ? 'Mapa ao vivo' : `Reconectando${reconnectAttempt > 0 ? ` (${reconnectAttempt})` : '...'}`}
           </span>
         </div>
-        {reconnectAttempt > 0 && !wsConnected && (
-            <span className="text-[10px] text-gray-500 uppercase font-bold tracking-tighter">
-                Tentativa {reconnectAttempt} • Backoff: {Math.min(Math.pow(2, reconnectAttempt), 30)}s
-            </span>
-        )}
+        <div className="flex items-center gap-2 text-[11px] font-bold">
+          <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-[#0F172A] text-slate-700 dark:text-[#94A3B8]">
+            {mapData.total_routes} subrota(s)
+          </span>
+          <span className="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-[#10B981]/15 text-emerald-700 dark:text-[#10B981]">
+            ✓ {deliveredTotal}/{mapData.total_points}
+          </span>
+        </div>
       </div>
 
-      {/* Legenda de cores */}
-      <div className="grid grid-cols-2 gap-4 text-sm">
-        {routesSummary.map(route => (
-          <div key={route.route_id} className="bg-white border rounded-lg p-3">
-            <div className="flex items-center gap-2 mb-2">
-              <div 
-                className="w-4 h-4 rounded-full" 
-                style={{ backgroundColor: route.color }}
-              ></div>
-              <span className="font-semibold">{route.color.toUpperCase()}</span>
+      {/* Carrossel horizontal de subrotas (compacto para celular) */}
+      {routesSummary.length > 0 && (
+        <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1 snap-x">
+          {routesSummary.map((route, idx) => (
+            <div
+              key={route.route_id}
+              className="snap-start flex-shrink-0 min-w-[148px] bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-[#334155] rounded-xl px-3 py-2 shadow-sm"
+              style={{ borderLeftColor: route.color, borderLeftWidth: '4px' }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-black text-xs text-slate-900 dark:text-[#F8FAFC]">Rota {idx + 1}</span>
+                <span className="text-[11px] font-black text-[#10B981]">
+                  {route.completion_rate.toFixed(0)}%
+                </span>
+              </div>
+              <p className="text-[10px] text-slate-500 dark:text-[#94A3B8] truncate mt-0.5">
+                {route.deliverer || 'Admin'} • {route.delivered}/{route.total}
+              </p>
             </div>
-            <p className="text-xs text-gray-600 mb-1">Entregador: {route.deliverer || 'Não atribuído'}</p>
-            <p className="text-xs font-medium">
-              {route.delivered}/{route.total} entregues ({route.completion_rate.toFixed(0)}%)
-            </p>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
 
-      {/* Mapa */}
-      <div className="relative">
-        <div 
-          ref={mapContainer} 
-          className="border rounded-lg"
-          style={{ height: '500px', width: '100%' }}
-        ></div>
-        <button 
-          onClick={toggleFullscreen}
-          className="absolute top-2 right-2 bg-white p-2 rounded-md shadow-lg z-[1000] focus:outline-none"
-          aria-label="Toggle fullscreen"
-        >
-          {isFullscreen ? <Minimize className="w-5 h-5" /> : <Maximize className="w-5 h-5" />}
-        </button>
-      </div>
-
-      {/* Resumo */}
-      <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-        <h3 className="font-semibold text-blue-900 mb-2">📊 Resumo</h3>
-        <div className="grid grid-cols-3 gap-4 text-sm">
-          <div>
-            <p className="text-gray-600">Total de Rotas</p>
-            <p className="text-2xl font-bold text-blue-600">{mapData.total_routes}</p>
-          </div>
-          <div>
-            <p className="text-gray-600">Total de Pontos</p>
-            <p className="text-2xl font-bold text-blue-600">{mapData.total_points}</p>
-          </div>
-          <div>
-            <p className="text-gray-600">Entregues</p>
-            <p className="text-2xl font-bold text-green-600">
-              {mapData.points.filter(p => p.status === 'delivered').length}
-            </p>
-          </div>
+      {/* Container do Mapa otimizado para celular */}
+      <div className="relative rounded-2xl overflow-hidden border border-slate-200 dark:border-[#334155] shadow-lg bg-slate-100 dark:bg-[#0F172A]">
+        <div
+          ref={mapContainer}
+          className="w-full h-[60vh] min-h-[340px] max-h-[640px]"
+        />
+        <div className="absolute top-3 right-3 z-[1000] flex flex-col gap-2">
+          <button
+            type="button"
+            onClick={handleRecenter}
+            className="bg-white/95 dark:bg-[#1E293B]/95 text-slate-800 dark:text-[#F8FAFC] p-2.5 rounded-xl shadow-lg border border-slate-200 dark:border-[#334155] active:scale-95 transition"
+            title="Centralizar rota"
+          >
+            <Crosshair className="w-4 h-4 text-[#10B981]" />
+          </button>
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            className="bg-white/95 dark:bg-[#1E293B]/95 text-slate-800 dark:text-[#F8FAFC] p-2.5 rounded-xl shadow-lg border border-slate-200 dark:border-[#334155] active:scale-95 transition"
+            aria-label="Tela cheia"
+            title="Tela cheia"
+          >
+            {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+          </button>
         </div>
       </div>
     </div>

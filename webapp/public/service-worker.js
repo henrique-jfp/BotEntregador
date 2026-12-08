@@ -4,7 +4,7 @@
  */
 
 // Bump this version to force clients to refresh cached assets on next load
-const CACHE_VERSION = 'v3.0.0-despachai';
+const CACHE_VERSION = 'v3.0.8-despachai-voice-notif';
 const CACHE_NAME = `despachai-${CACHE_VERSION}`;
 
 // Recursos estáticos para cache (sempre disponíveis offline)
@@ -315,9 +315,120 @@ self.addEventListener('push', (event) => {
   );
 });
 
+// ==================== NOTIFICAÇÃO INTERATIVA DA PARADA ATIVA (MODO WAZE) ====================
+
+async function showActiveStopNotification(payload) {
+  if (!payload || !payload.routeId || !payload.stopIndex) return;
+  const title = `Parada #${payload.stopIndex}/${payload.totalStops || '?'} • Despachaí`;
+  const body = payload.address || 'Próxima entrega';
+  const options = {
+    body,
+    icon: '/despachai-192.png',
+    badge: '/despachai-192.png',
+    tag: 'despachai-active-stop',
+    renotify: true,
+    requireInteraction: true,
+    silent: true,
+    actions: [
+      { action: 'delivered', title: '✅ Entregue' },
+      { action: 'waze', title: '🗺️ Abrir Waze' },
+    ],
+    data: {
+      type: 'active_stop',
+      url: '/',
+      routeId: payload.routeId,
+      stopIndex: payload.stopIndex,
+      totalStops: payload.totalStops,
+      address: payload.address,
+      lat: payload.lat,
+      lng: payload.lng,
+    },
+  };
+  await self.registration.showNotification(title, options);
+}
+
+self.addEventListener('message', (event) => {
+  const msg = event.data || {};
+  if (msg.type === 'SHOW_ACTIVE_STOP_NOTIFICATION') {
+    event.waitUntil(showActiveStopNotification(msg.payload));
+  } else if (msg.type === 'CLEAR_ACTIVE_STOP_NOTIFICATION') {
+    event.waitUntil(
+      self.registration.getNotifications({ tag: 'despachai-active-stop' }).then((list) => {
+        list.forEach((n) => n.close());
+      })
+    );
+  }
+});
+
 self.addEventListener('notificationclick', (event) => {
+  const data = event.notification.data || {};
+  const action = event.action;
+
+  // Ação rápida 1: Abrir Waze direto para a parada atual
+  if (action === 'waze' && data.type === 'active_stop') {
+    const wazeUrl = (data.lat && data.lng)
+      ? `https://waze.com/ul?ll=${data.lat},${data.lng}&navigate=yes`
+      : `https://waze.com/ul?q=${encodeURIComponent(data.address || '')}&navigate=yes`;
+    event.waitUntil(clients.openWindow(wazeUrl));
+    return;
+  }
+
+  // Ação rápida 2: Dar baixa de ENTREGUE direto pela barra de notificações (sem sair do Waze!)
+  if (action === 'delivered' && data.type === 'active_stop' && data.routeId && data.stopIndex) {
+    event.notification.close();
+    event.waitUntil((async () => {
+      try {
+        const res = await fetch(`/api/solo-routes/${data.routeId}/stops/${data.stopIndex}`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: 'delivered' }),
+        });
+        if (!res.ok) throw new Error('Falha ao marcar entregue');
+        const json = await res.json();
+        const route = json?.route;
+
+        // Sincroniza todas as abas abertas do Despachaí
+        const windowClients = await clients.matchAll({ type: 'window', includeUncontrolled: true });
+        windowClients.forEach((client) => {
+          client.postMessage({ type: 'SOLO_ROUTE_UPDATED', route });
+        });
+
+        const nextPending = (route?.stops || []).find((s) => s.status === 'pending');
+        if (nextPending) {
+          await showActiveStopNotification({
+            routeId: route.id,
+            stopIndex: nextPending.index,
+            totalStops: route.total_stops || route.stops.length,
+            address: nextPending.address,
+            lat: nextPending.lat,
+            lng: nextPending.lng,
+          });
+        } else {
+          await self.registration.showNotification('🎉 Rota Concluída! • Despachaí', {
+            body: 'Todas as entregas foram finalizadas. Toque para informar os valores e salvar no Histórico.',
+            icon: '/despachai-192.png',
+            badge: '/despachai-192.png',
+            tag: 'despachai-active-stop',
+            renotify: true,
+            data: { url: '/' },
+          });
+        }
+      } catch (err) {
+        await self.registration.showNotification('⚠️ Despachaí', {
+          body: 'Toque para abrir o app e concluir a entrega.',
+          icon: '/despachai-192.png',
+          tag: 'despachai-active-stop',
+          data: { url: '/' },
+        });
+      }
+    })());
+    return;
+  }
+
+  // Clique padrão no corpo da notificação: abre/foca o Despachaí
   event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/';
+  const targetUrl = data.url || '/';
 
   event.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
@@ -332,4 +443,4 @@ self.addEventListener('notificationclick', (event) => {
   );
 });
 
-console.log('🤖 Service Worker: Inicializado');
+console.log('🤖 Service Worker Despachaí: Inicializado');

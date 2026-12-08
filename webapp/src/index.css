@@ -663,3 +663,54 @@ html, body {
 #camera-reader [style*="border"] {
   display: none !important;
 }
+
+/* ========================================
+   ✨ ANIMAÇÕES & MICRO-INTERAÇÕES DESPACHAÍ
+   ======================================== */
+@keyframes despachaiFadeUp {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.99);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes radarPing {
+  0% {
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.45);
+  }
+  70% {
+    box-shadow: 0 0 0 10px rgba(16, 185, 129, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
+  }
+}
+
+.animate-fade-in {
+  animation: despachaiFadeUp 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.card-premium {
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+              box-shadow 0.22s ease,
+              border-color 0.22s ease;
+}
+
+.card-premium:hover {
+  box-shadow: 0 10px 28px -8px rgba(16, 185, 129, 0.16), 0 4px 12px -4px rgba(15, 23, 42, 0.25);
+}
+
+.animate-pulse-soft {
+  animation: radarPing 2.2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-in,
+  .animate-pulse-soft {
+    animation: none !important;
+  }
+}

@@ -243,11 +243,11 @@ export default function HeatmapDashboard() {
           </div>
         </div>
 
-        <div className="bg-purple-50 rounded-lg p-4 border-l-4 border-purple-600">
+        <div className="bg-emerald-50 rounded-lg p-4 border-l-4 border-emerald-600">
           <div className="flex items-center justify-between">
             <div>
               <p className="text-gray-600 text-sm">Taxa Média de Sucesso</p>
-              <p className="text-2xl font-bold text-purple-600">
+              <p className="text-2xl font-bold text-emerald-600">
                 {(
                   Object.values(neighborhoodsData).reduce((sum, b) => sum + (b.success_rate || 0), 0) /
                   Object.keys(neighborhoodsData).length
@@ -255,7 +255,7 @@ export default function HeatmapDashboard() {
                 %
               </p>
             </div>
-            <TrendingUp size={32} className="text-purple-400" />
+            <TrendingUp size={32} className="text-emerald-400" />
           </div>
         </div>
       </div>
@@ -296,7 +296,7 @@ export default function HeatmapDashboard() {
                   </td>
                   <td className="px-6 py-4">
                     <div className="flex items-center gap-1">
-                      <Users size={16} className="text-purple-600" />
+                      <Users size={16} className="text-emerald-600" />
                       {stats.top_deliverer}
                     </div>
                   </td>
@@ -349,19 +349,19 @@ export default function HeatmapDashboard() {
                   <p className="text-gray-600 text-sm mb-1">Entregas Falhadas</p>
                   <p className="text-3xl font-bold text-red-600">{selectedBairro.failed_count}</p>
                 </div>
-                <div className="bg-purple-50 p-4 rounded-lg">
+                <div className="bg-emerald-50 p-4 rounded-lg">
                   <p className="text-gray-600 text-sm mb-1">Taxa de Sucesso</p>
-                  <p className="text-3xl font-bold text-purple-600">{selectedBairro.success_rate}%</p>
+                  <p className="text-3xl font-bold text-emerald-600">{selectedBairro.success_rate}%</p>
                 </div>
               </div>
 
               {/* Top Entregador */}
-              <div className="bg-gradient-to-r from-purple-50 to-blue-50 p-4 rounded-lg mb-6">
+              <div className="bg-gradient-to-r from-emerald-50 to-blue-50 p-4 rounded-lg mb-6">
                 <div className="flex items-center gap-3">
-                  <Users size={24} className="text-purple-600" />
+                  <Users size={24} className="text-emerald-600" />
                   <div>
                     <p className="text-gray-600 text-sm">Top Entregador</p>
-                    <p className="text-xl font-bold text-purple-700">{selectedBairro.top_deliverer}</p>
+                    <p className="text-xl font-bold text-emerald-700">{selectedBairro.top_deliverer}</p>
                   </div>
                 </div>
               </div>

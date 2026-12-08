@@ -6,7 +6,7 @@ Transforma dados brutos de entregas em inteligência de negócio
 import logging
 import math
 import unicodedata
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from typing import Dict, List, Any, Optional
 from collections import defaultdict
 from datetime import datetime, timedelta
@@ -455,3 +455,382 @@ async def get_neighborhood_detail(name: str, days: int = 7):
     except Exception as e:
         logger.error(f"❌ Erro ao buscar detalhes do bairro {name}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/operations")
+async def get_operations_analytics(period: str = Query(default="30d")):
+    """
+    📊 Análise Completa de Operação (Despachaí):
+    Consolida métricas financeiras (recebido, custo, lucro, R$/entrega, R$/hora),
+    operacionais (rotas, pacotes, taxa de sucesso, km rodados, tempo real, pacotes/hora),
+    comparativo Rápida vs Romaneio, série diária, motivos de falha e top bairros.
+    """
+    from bot_multidelivery.session import session_manager
+    from bot_multidelivery.services.solo_route_service import list_solo_routes
+
+    now = datetime.now()
+    if period == "today":
+        cutoff = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    elif period == "7d":
+        cutoff = now - timedelta(days=7)
+    elif period == "30d":
+        cutoff = now - timedelta(days=30)
+    else:
+        cutoff = None  # 'all'
+
+    def _parse_dt(val):
+        if isinstance(val, datetime):
+            return val
+        if isinstance(val, str) and val:
+            try:
+                return datetime.fromisoformat(val.replace("Z", "+00:00")).replace(tzinfo=None)
+            except Exception:
+                return None
+        return None
+
+    def _in_period(dt):
+        if cutoff is None:
+            return True
+        if dt is None:
+            return False
+        return dt.replace(tzinfo=None) >= cutoff
+
+    import re as _re
+
+    APP_KEYWORDS = [
+        ("Shopee", ["shopee", "shope", "spx"]),
+        ("Mercado Livre", ["mercado livre", "mercadolivre", "meli", "ml flex", "envios flex", "ml "]),
+        ("iFood", ["ifood", "i-food"]),
+        ("Loggi", ["loggi"]),
+        ("Lalamove", ["lalamove", "lala"]),
+        ("Amazon", ["amazon", "amz"]),
+        ("Rappi", ["rappi"]),
+        ("Uber Flash", ["uber"]),
+        ("99 Entrega", ["99"]),
+        ("Magalu", ["magalu", "magazine"]),
+        ("Shein", ["shein"]),
+        ("Jadlog", ["jadlog"]),
+        ("Total Express", ["total express", "totalexpress"]),
+        ("Correios", ["correios", "sedex", "pac "]),
+    ]
+
+    def _detect_app_name(raw_name: str) -> str:
+        text_raw = (raw_name or "").strip()
+        if not text_raw:
+            return "Outros / Sem app"
+        norm = _strip_accents(text_raw)
+        for canonical, kws in APP_KEYWORDS:
+            if any(kw in norm for kw in kws):
+                return canonical
+        # Ignora nomes automáticos padrão (ex: "Rota Bike — 07/12 09:24", "Segunda Manhã", "Sessão xxxx")
+        if _re.match(r"^(rota\s+(bike|carro|rapida)|sessao|segunda|terca|quarta|quinta|sexta|sabado|domingo)\b", norm):
+            return "Outros / Sem app"
+        # Limpa prefixos "Rota " / "Romaneio " e datas para agrupar nomes customizados
+        cleaned = _re.sub(r"^(rota|romaneio)\s*[:\-]?\s*", "", text_raw, flags=_re.IGNORECASE)
+        cleaned = _re.sub(r"\b\d{1,2}[/\-]\d{1,2}([/\-]\d{2,4})?\b", "", cleaned)
+        cleaned = _re.sub(r"\b\d{1,2}:\d{2}\b", "", cleaned)
+        cleaned = _re.sub(r"\s*[\-—|]+\s*$", "", cleaned).strip()
+        return cleaned[:32] if cleaned else "Outros / Sem app"
+
+    # Acumuladores globais
+    by_app = defaultdict(lambda: {
+        "routes": 0,
+        "delivered": 0,
+        "failed": 0,
+        "revenue": 0.0,
+        "cost": 0.0,
+    })
+    revenue_total = 0.0
+    cost_total = 0.0
+    routes_with_finance = 0
+
+    total_routes = 0
+    completed_routes = 0
+    total_packages = 0
+    delivered_total = 0
+    failed_total = 0
+    pending_total = 0
+    total_km = 0.0
+    total_actual_min = 0.0
+    routes_with_time = 0
+
+    by_source = {
+        "rapida": {"routes": 0, "packages": 0, "delivered": 0, "failed": 0, "revenue": 0.0, "cost": 0.0, "km": 0.0},
+        "roteirizador": {"routes": 0, "packages": 0, "delivered": 0, "failed": 0, "revenue": 0.0, "cost": 0.0, "km": 0.0},
+    }
+
+    daily = defaultdict(lambda: {
+        "delivered": 0,
+        "failed": 0,
+        "routes": 0,
+        "revenue": 0.0,
+        "cost": 0.0,
+        "km": 0.0,
+    })
+    failure_reasons = defaultdict(int)
+    neighborhoods = defaultdict(lambda: {"total": 0, "delivered": 0, "failed": 0})
+
+    # 1. Sessões de Romaneio (Roteirizador Automático / Manual)
+    for s in session_manager.list_sessions(finalized_only=False):
+        ref_dt = _parse_dt(s.finalized_at) or _parse_dt(s.created_at)
+        if not _in_period(ref_dt):
+            continue
+
+        day_key = (ref_dt or now).strftime("%Y-%m-%d")
+        s_delivered = 0
+        s_failed = 0
+        s_pending = 0
+        s_km = 0.0
+
+        for route in (s.routes or []):
+            for pt in (route.optimized_order or []):
+                st = getattr(pt, "status", "pending") or "pending"
+                if st == "delivered":
+                    s_delivered += 1
+                elif st in ("failed", "returned"):
+                    s_failed += 1
+                    failure_reasons[getattr(pt, "failure_reason", None) or "Não especificado"] += 1
+                else:
+                    s_pending += 1
+
+                if getattr(pt, "lat", None) and getattr(pt, "lng", None):
+                    nb = get_neighborhood_from_coords(
+                        pt.lat, pt.lng, address=getattr(pt, "address", ""), explicit_bairro=getattr(pt, "bairro", "")
+                    )
+                    neighborhoods[nb]["total"] += 1
+                    if st == "delivered":
+                        neighborhoods[nb]["delivered"] += 1
+                    elif st in ("failed", "returned"):
+                        neighborhoods[nb]["failed"] += 1
+
+        s_total = s_delivered + s_failed + s_pending
+        if s_total == 0:
+            s_total = s.total_packages or 0
+            s_pending = s_total
+
+        rev = float(getattr(s, "route_value", 0.0) or 0.0)
+        cst = float(getattr(s, "cost_value", 0.0) or 0.0)
+        if rev > 0 or cst > 0:
+            routes_with_finance += 1
+
+        total_routes += 1
+        if s.is_finalized:
+            completed_routes += 1
+        total_packages += s_total
+        delivered_total += s_delivered
+        failed_total += s_failed
+        pending_total += s_pending
+        revenue_total += rev
+        cost_total += cst
+
+        # Tempo real da sessão (se criada e finalizada no mesmo dia)
+        c_dt = _parse_dt(s.created_at)
+        f_dt = _parse_dt(s.finalized_at)
+        if c_dt and f_dt and f_dt > c_dt:
+            diff_min = (f_dt - c_dt).total_seconds() / 60.0
+            if 1.0 <= diff_min <= 960.0:
+                total_actual_min += diff_min
+                routes_with_time += 1
+
+        by_source["roteirizador"]["routes"] += 1
+        by_source["roteirizador"]["packages"] += s_total
+        by_source["roteirizador"]["delivered"] += s_delivered
+        by_source["roteirizador"]["failed"] += s_failed
+        by_source["roteirizador"]["revenue"] += rev
+        by_source["roteirizador"]["cost"] += cst
+
+        app_label = _detect_app_name(s.session_name or "")
+        by_app[app_label]["routes"] += 1
+        by_app[app_label]["delivered"] += s_delivered
+        by_app[app_label]["failed"] += s_failed
+        by_app[app_label]["revenue"] += rev
+        by_app[app_label]["cost"] += cst
+
+        daily[day_key]["routes"] += 1
+        daily[day_key]["delivered"] += s_delivered
+        daily[day_key]["failed"] += s_failed
+        daily[day_key]["revenue"] += rev
+        daily[day_key]["cost"] += cst
+
+    # 2. Rotas Rápidas (Modo Solo)
+    for r in list_solo_routes(limit=500):
+        ref_dt = _parse_dt(r.get("completed_at")) or _parse_dt(r.get("created_at"))
+        if not _in_period(ref_dt):
+            continue
+
+        day_key = (ref_dt or now).strftime("%Y-%m-%d")
+        stops = r.get("stops") or []
+        r_delivered = 0
+        r_failed = 0
+        r_pending = 0
+        r_total_pkgs = 0
+
+        for st in stops:
+            status = st.get("status") or "pending"
+            pkgs = int(st.get("packages_count") or 1)
+            r_total_pkgs += pkgs
+            if status == "delivered":
+                r_delivered += pkgs
+            elif status == "failed":
+                r_failed += pkgs
+                failure_reasons[st.get("failure_reason") or "Não especificado"] += 1
+            else:
+                r_pending += pkgs
+
+            if st.get("lat") and st.get("lng"):
+                nb = get_neighborhood_from_coords(
+                    st["lat"], st["lng"], address=st.get("address", ""), explicit_bairro=st.get("bairro", "")
+                )
+                neighborhoods[nb]["total"] += pkgs
+                if status == "delivered":
+                    neighborhoods[nb]["delivered"] += pkgs
+                elif status == "failed":
+                    neighborhoods[nb]["failed"] += pkgs
+
+        rev = float(r.get("revenue_value") or 0.0)
+        cst = float(r.get("cost_value") or 0.0)
+        km = float(r.get("total_distance_km") or 0.0)
+        if rev > 0 or cst > 0:
+            routes_with_finance += 1
+
+        total_routes += 1
+        if r.get("status") == "completed":
+            completed_routes += 1
+        total_packages += r_total_pkgs
+        delivered_total += r_delivered
+        failed_total += r_failed
+        pending_total += r_pending
+        revenue_total += rev
+        cost_total += cst
+        total_km += km
+
+        act_min = r.get("actual_duration_min")
+        if act_min is not None and float(act_min) > 0:
+            total_actual_min += float(act_min)
+            routes_with_time += 1
+
+        by_source["rapida"]["routes"] += 1
+        by_source["rapida"]["packages"] += r_total_pkgs
+        by_source["rapida"]["delivered"] += r_delivered
+        by_source["rapida"]["failed"] += r_failed
+        by_source["rapida"]["revenue"] += rev
+        by_source["rapida"]["cost"] += cst
+        by_source["rapida"]["km"] += km
+
+        app_label = _detect_app_name(r.get("name") or "")
+        by_app[app_label]["routes"] += 1
+        by_app[app_label]["delivered"] += r_delivered
+        by_app[app_label]["failed"] += r_failed
+        by_app[app_label]["revenue"] += rev
+        by_app[app_label]["cost"] += cst
+
+        daily[day_key]["routes"] += 1
+        daily[day_key]["delivered"] += r_delivered
+        daily[day_key]["failed"] += r_failed
+        daily[day_key]["revenue"] += rev
+        daily[day_key]["cost"] += cst
+        daily[day_key]["km"] += km
+
+    profit_total = round(revenue_total - cost_total, 2)
+    margin_pct = round((profit_total / revenue_total) * 100, 1) if revenue_total > 0 else 0.0
+    resolved_total = delivered_total + failed_total
+    success_rate = round((delivered_total / resolved_total) * 100, 1) if resolved_total > 0 else 0.0
+    hours_worked = total_actual_min / 60.0 if total_actual_min > 0 else 0.0
+
+    daily_series = []
+    for day_key in sorted(daily.keys()):
+        d = daily[day_key]
+        try:
+            label = datetime.strptime(day_key, "%Y-%m-%d").strftime("%d/%m")
+        except Exception:
+            label = day_key
+        daily_series.append({
+            "date": day_key,
+            "label": label,
+            "routes": d["routes"],
+            "delivered": d["delivered"],
+            "failed": d["failed"],
+            "revenue": round(d["revenue"], 2),
+            "cost": round(d["cost"], 2),
+            "profit": round(d["revenue"] - d["cost"], 2),
+            "km": round(d["km"], 1),
+        })
+
+    top_failures = [
+        {"reason": k, "count": v}
+        for k, v in sorted(failure_reasons.items(), key=lambda x: x[1], reverse=True)[:6]
+    ]
+
+    top_neighborhoods = []
+    for nb_name, stats in sorted(neighborhoods.items(), key=lambda x: x[1]["total"], reverse=True)[:6]:
+        res_nb = stats["delivered"] + stats["failed"]
+        top_neighborhoods.append({
+            "name": nb_name,
+            "total": stats["total"],
+            "delivered": stats["delivered"],
+            "failed": stats["failed"],
+            "success_rate": round((stats["delivered"] / res_nb) * 100, 1) if res_nb > 0 else 0.0,
+        })
+
+    app_ranking = []
+    for app_name, st_app in by_app.items():
+        rev_a = round(st_app["revenue"], 2)
+        cst_a = round(st_app["cost"], 2)
+        prof_a = round(rev_a - cst_a, 2)
+        rts_a = st_app["routes"]
+        del_a = st_app["delivered"]
+        app_ranking.append({
+            "app": app_name,
+            "routes": rts_a,
+            "delivered": del_a,
+            "failed": st_app["failed"],
+            "revenue": rev_a,
+            "cost": cst_a,
+            "profit": prof_a,
+            "avg_per_route": round(rev_a / rts_a, 2) if rts_a > 0 else 0.0,
+            "avg_per_delivery": round(rev_a / del_a, 2) if del_a > 0 else 0.0,
+        })
+    app_ranking.sort(key=lambda x: (x["revenue"], x["profit"], x["delivered"]), reverse=True)
+
+    return {
+        "period": period,
+        "app_ranking": app_ranking,
+        "financial": {
+            "revenue": round(revenue_total, 2),
+            "cost": round(cost_total, 2),
+            "profit": profit_total,
+            "margin_pct": margin_pct,
+            "revenue_per_delivery": round(revenue_total / delivered_total, 2) if delivered_total > 0 else 0.0,
+            "profit_per_delivery": round(profit_total / delivered_total, 2) if delivered_total > 0 else 0.0,
+            "profit_per_hour": round(profit_total / hours_worked, 2) if hours_worked > 0 else 0.0,
+            "routes_with_finance": routes_with_finance,
+        },
+        "operations": {
+            "total_routes": total_routes,
+            "completed_routes": completed_routes,
+            "total_packages": total_packages,
+            "delivered": delivered_total,
+            "failed": failed_total,
+            "pending": pending_total,
+            "success_rate": success_rate,
+            "total_km": round(total_km, 1),
+            "avg_km_per_route": round(total_km / by_source["rapida"]["routes"], 1) if by_source["rapida"]["routes"] > 0 else 0.0,
+            "total_actual_min": round(total_actual_min, 1),
+            "avg_actual_min": round(total_actual_min / routes_with_time, 1) if routes_with_time > 0 else 0.0,
+            "packages_per_hour": round(delivered_total / hours_worked, 1) if hours_worked > 0 else 0.0,
+        },
+        "by_source": {
+            k: {
+                **v,
+                "revenue": round(v["revenue"], 2),
+                "cost": round(v["cost"], 2),
+                "profit": round(v["revenue"] - v["cost"], 2),
+                "km": round(v["km"], 1),
+                "success_rate": round((v["delivered"] / (v["delivered"] + v["failed"])) * 100, 1) if (v["delivered"] + v["failed"]) > 0 else 0.0,
+            }
+            for k, v in by_source.items()
+        },
+        "daily_series": daily_series,
+        "failure_reasons": top_failures,
+        "top_neighborhoods": top_neighborhoods,
+    }

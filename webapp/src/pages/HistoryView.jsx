@@ -28,6 +28,7 @@ export default function HistoryView() {
   const [routes, setRoutes] = useState([])
   const [loading, setLoading] = useState(true)
   const [expandedId, setExpandedId] = useState(null)
+  const [expandedSubrouteKey, setExpandedSubrouteKey] = useState(null)
   const [sourceFilter, setSourceFilter] = useState('all') // 'all' | 'rapida' | 'roteirizador'
   const [statusFilter, setStatusFilter] = useState('all') // 'all' | 'completed' | 'active'
   const [searchTerm, setSearchTerm] = useState('')
@@ -113,7 +114,7 @@ export default function HistoryView() {
       <div className="card-premium p-5 space-y-4">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-indigo-600 to-purple-600 flex items-center justify-center text-white shadow-md">
+            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#0F172A] via-[#1E293B] to-emerald-950 border border-emerald-500/30 flex items-center justify-center text-white shadow-md">
               <Archive size={22} />
             </div>
             <div>
@@ -128,7 +129,7 @@ export default function HistoryView() {
           <button
             type="button"
             onClick={loadHistory}
-            className="p-2.5 rounded-xl bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 text-gray-600 dark:text-gray-300 transition"
+            className="p-2.5 rounded-xl bg-gray-100 dark:bg-[#1E293B] hover:bg-gray-200 text-gray-600 dark:text-gray-300 transition"
             title="Atualizar histórico"
           >
             <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
@@ -160,8 +161,8 @@ export default function HistoryView() {
                 onClick={() => setSourceFilter(f.id)}
                 className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
                   sourceFilter === f.id
-                    ? 'bg-indigo-600 text-white shadow-sm'
-                    : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-200'
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'bg-gray-100 dark:bg-[#1E293B] text-gray-600 dark:text-gray-300 hover:bg-gray-200'
                 }`}
               >
                 {f.label}
@@ -182,7 +183,7 @@ export default function HistoryView() {
                 className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
                   statusFilter === s.id
                     ? 'bg-gray-900 dark:bg-white text-white dark:text-gray-900'
-                    : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-200'
+                    : 'bg-gray-100 dark:bg-[#1E293B] text-gray-600 dark:text-gray-300 hover:bg-gray-200'
                 }`}
               >
                 {s.label}
@@ -223,19 +224,19 @@ export default function HistoryView() {
               <div
                 key={key}
                 onClick={() => setExpandedId(isOpen ? null : key)}
-                className="card-premium p-4 cursor-pointer hover:border-indigo-400 dark:hover:border-indigo-600 transition"
+                className="card-premium p-4 cursor-pointer hover:border-emerald-400 dark:hover:border-emerald-600 transition"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 flex-1 space-y-1.5">
                     {/* Badges de origem + veículo + status */}
                     <div className="flex items-center gap-1.5 flex-wrap">
                       {isRapida ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300">
                           <Zap size={11} /> Rápida
                           {item.vehicle === 'bike' ? <Bike size={11} className="ml-0.5" /> : <Car size={11} className="ml-0.5" />}
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-purple-100 dark:bg-purple-900/50 text-purple-700 dark:text-purple-300">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300">
                           <Sparkles size={11} /> Roteirizador
                         </span>
                       )}
@@ -267,7 +268,7 @@ export default function HistoryView() {
                     <h3 className="font-black text-base text-gray-900 dark:text-white truncate">
                       {item.session_name}
                       {!isRapida && item.subroutes?.length > 0 && (
-                        <span className="font-semibold text-xs text-purple-600 dark:text-purple-400 ml-1.5">
+                        <span className="font-semibold text-xs text-emerald-600 dark:text-emerald-400 ml-1.5">
                           : {item.subroutes.map((sr) => sr.label).join(', ')}
                         </span>
                       )}
@@ -311,7 +312,7 @@ export default function HistoryView() {
                         </span>
                         <span className={`px-2 py-0.5 rounded-lg ${
                           (item.financial.profit || 0) >= 0
-                            ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300'
+                            ? 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300'
                             : 'bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300'
                         }`}>
                           Líquido: R$ {Number(item.financial.profit || 0).toFixed(2).replace('.', ',')}
@@ -339,7 +340,7 @@ export default function HistoryView() {
 
                 {/* Detalhes expandidos */}
                 {isOpen && (
-                  <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-800 space-y-2.5 text-xs">
+                  <div className="mt-3 pt-3 border-t border-gray-100 dark:border-[#334155] space-y-2.5 text-xs">
                     {isRapida ? (
                       <>
                         {item.start_address && (
@@ -352,7 +353,7 @@ export default function HistoryView() {
                           {(item.stops || []).map((s) => (
                             <div
                               key={s.index}
-                              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-gray-50 dark:bg-gray-800/70"
+                              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-gray-50 dark:bg-[#1E293B]/70"
                             >
                               <span className="truncate text-gray-800 dark:text-gray-200">
                                 <strong>{s.index}.</strong> {s.address}
@@ -375,7 +376,7 @@ export default function HistoryView() {
                         </div>
                         {item.end_address && (
                           <div className="flex items-center gap-1.5 text-gray-600 dark:text-gray-300">
-                            <Flag size={13} className="text-purple-500 flex-shrink-0" />
+                            <Flag size={13} className="text-emerald-500 flex-shrink-0" />
                             <span><strong>Fim:</strong> {item.end_address}</span>
                           </div>
                         )}
@@ -383,35 +384,93 @@ export default function HistoryView() {
                     ) : (
                       <div className="space-y-2">
                         {item.subroutes?.length > 0 && (
-                          <div className="space-y-1.5">
-                            <p className="font-bold text-gray-500 dark:text-gray-400 uppercase text-[10px]">
-                              Subrotas desta rota ({item.subroutes.length})
+                          <div className="space-y-2">
+                            <p className="font-bold text-slate-500 dark:text-[#94A3B8] uppercase text-[10px]">
+                              Subrotas desta rota ({item.subroutes.length}) — toque para ver os endereços
                             </p>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                              {item.subroutes.map((sr) => (
-                                <div
-                                  key={sr.route_id}
-                                  className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-gray-50 dark:bg-gray-800/70 border border-gray-100 dark:border-gray-700"
-                                >
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <span
-                                      className="w-2.5 h-2.5 rounded-full flex-shrink-0"
-                                      style={{ backgroundColor: sr.color }}
-                                    />
-                                    <span className="font-bold text-gray-800 dark:text-gray-200 truncate">
-                                      {sr.label}
-                                    </span>
-                                    <span className="text-[10px] text-gray-400 truncate">
-                                      ({sr.assigned_to})
-                                    </span>
+                            <div className="space-y-1.5">
+                              {item.subroutes.map((sr) => {
+                                const subKey = `${item.id}-${sr.route_id}`
+                                const subOpen = expandedSubrouteKey === subKey
+                                const subStops = sr.stops || []
+                                return (
+                                  <div
+                                    key={sr.route_id}
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      setExpandedSubrouteKey(subOpen ? null : subKey)
+                                    }}
+                                    className={`rounded-xl border transition-all duration-200 overflow-hidden cursor-pointer ${
+                                      subOpen
+                                        ? 'bg-slate-50 dark:bg-[#0F172A]/80 border-[#10B981]/60 shadow-sm'
+                                        : 'bg-slate-50/70 dark:bg-[#0F172A]/40 border-slate-200/80 dark:border-[#334155] hover:border-[#10B981]/50'
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between gap-2 px-3 py-2.5">
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <span
+                                          className="w-3 h-3 rounded-full flex-shrink-0 ring-2 ring-white/20"
+                                          style={{ backgroundColor: sr.color }}
+                                        />
+                                        <span className="font-bold text-slate-800 dark:text-[#F8FAFC] truncate">
+                                          {sr.label}
+                                        </span>
+                                        <span className="text-[10px] text-slate-400 dark:text-[#94A3B8] truncate">
+                                          ({sr.assigned_to})
+                                        </span>
+                                      </div>
+                                      <div className="flex items-center gap-2 flex-shrink-0">
+                                        <span className="font-bold text-[11px]">
+                                          <span className="text-[#10B981]">✓{sr.delivered}</span>
+                                          {sr.failed > 0 && <span className="text-rose-500 ml-1">✕{sr.failed}</span>}
+                                          <span className="text-slate-400 ml-1">/{sr.total}</span>
+                                        </span>
+                                        <ChevronDown
+                                          size={15}
+                                          className={`text-slate-400 transition-transform duration-200 ${subOpen ? 'rotate-180 text-[#10B981]' : ''}`}
+                                        />
+                                      </div>
+                                    </div>
+
+                                    {subOpen && (
+                                      <div className="px-3 pb-3 pt-1 border-t border-slate-200/60 dark:border-[#334155] space-y-1 animate-fade-in">
+                                        {subStops.length === 0 ? (
+                                          <p className="text-[11px] text-slate-400 italic py-1">Nenhum endereço registrado nesta subrota.</p>
+                                        ) : (
+                                          subStops.map((st) => (
+                                            <div
+                                              key={st.id || st.index}
+                                              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#1E293B] border border-slate-100 dark:border-[#334155]/70"
+                                            >
+                                              <div className="min-w-0 flex-1">
+                                                <span className="text-slate-800 dark:text-[#F8FAFC] block truncate">
+                                                  <strong className="text-[#10B981]">{st.index}.</strong> {st.address}
+                                                </span>
+                                                {st.bairro && (
+                                                  <span className="text-[10px] text-slate-400 dark:text-[#94A3B8]">{st.bairro}</span>
+                                                )}
+                                              </div>
+                                              <span className="flex-shrink-0 font-bold text-[11px]">
+                                                {st.status === 'delivered' ? (
+                                                  <span className="text-[#10B981] inline-flex items-center gap-1">
+                                                    <CheckCircle2 size={12} /> Sucesso
+                                                  </span>
+                                                ) : st.status === 'failed' ? (
+                                                  <span className="text-rose-500 inline-flex items-center gap-1">
+                                                    <XCircle size={12} /> {st.failure_reason || 'Falhou'}
+                                                  </span>
+                                                ) : (
+                                                  <span className="text-[#F59E0B]">Pendente</span>
+                                                )}
+                                              </span>
+                                            </div>
+                                          ))
+                                        )}
+                                      </div>
+                                    )}
                                   </div>
-                                  <span className="font-bold text-[11px] flex-shrink-0">
-                                    <span className="text-emerald-600">✓{sr.delivered}</span>
-                                    {sr.failed > 0 && <span className="text-rose-500 ml-1">✕{sr.failed}</span>}
-                                    <span className="text-gray-400 ml-1">/{sr.total}</span>
-                                  </span>
-                                </div>
-                              ))}
+                                )
+                              })}
                             </div>
                           </div>
                         )}
@@ -430,7 +489,7 @@ export default function HistoryView() {
                           <button
                             type="button"
                             onClick={(e) => handleResumeSession(item.id, e)}
-                            className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs"
+                            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs"
                           >
                             Retomar no Roteirizador
                           </button>

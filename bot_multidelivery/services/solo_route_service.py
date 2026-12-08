@@ -29,20 +29,23 @@ except ImportError:
 FALLBACK_FILE = Path("data/solo_routes.json")
 
 # Clientes OSRM dedicados por tipo de veículo
+# Carro: perfil 'driving' (respeita 100% mão única, retornos e conversões)
 _OSRM_CAR = OSRMClient(
     base_url="https://router.project-osrm.org",
     profile="driving",
     cache_path="data/osrm_cache_solo_car.json",
-    timeout=15.0,
-    max_points=50,
+    timeout=20.0,
+    max_points=100,
 )
 
+# Bicicleta urbana: perfil 'foot' (ignora mão única de carro -> permite contramão e atalhos curtos)
+# A estimativa de tempo é calibrada para velocidade real de bicicleta urbana (~15 km/h)
 _OSRM_BIKE = OSRMClient(
-    base_url="https://routing.openstreetmap.de/routed-bike",
-    profile="bike",
-    cache_path="data/osrm_cache_solo_bike.json",
-    timeout=15.0,
-    max_points=50,
+    base_url="https://routing.openstreetmap.de/routed-foot",
+    profile="foot",
+    cache_path="data/osrm_cache_solo_bike_free.json",
+    timeout=20.0,
+    max_points=100,
 )
 
 
@@ -191,9 +194,21 @@ async def create_optimized_solo_route(
     failed_addresses = []
     for item in clean_stops:
         try:
-            pt = await _geocode_one(item["address"], item.get("lat"), item.get("lng"))
+            query_addr = item["address"]
+            if (item.get("lat") is None or item.get("lng") is None):
+                extra = []
+                if item.get("bairro") and item["bairro"].lower() not in query_addr.lower():
+                    extra.append(item["bairro"])
+                if item.get("cep") and item["cep"] not in query_addr:
+                    extra.append(item["cep"])
+                if extra:
+                    query_addr = f"{query_addr}, {', '.join(extra)}"
+            pt = await _geocode_one(query_addr, item.get("lat"), item.get("lng"))
+            pt["address"] = item["address"]
             pt["bairro"] = item.get("bairro") or ""
             pt["cep"] = item.get("cep") or ""
+            pt["packages_count"] = int(item.get("packages_count") or 1)
+            pt["tracking_codes"] = list(item.get("tracking_codes") or [])
             geocoded_stops.append(pt)
         except Exception:
             failed_addresses.append(item["address"])
@@ -261,6 +276,8 @@ async def create_optimized_solo_route(
                 "lng": pt["lng"],
                 "bairro": pt.get("bairro") or "",
                 "cep": pt.get("cep") or "",
+                "packages_count": int(pt.get("packages_count") or 1),
+                "tracking_codes": list(pt.get("tracking_codes") or []),
                 "status": "pending",
                 "failure_reason": None,
                 "notes": "",
@@ -277,14 +294,31 @@ async def create_optimized_solo_route(
 
     geom_res = await osrm.get_route_geometry_async(full_path_coords)
     total_distance_km = round(float(geom_res.distance_km or 0.0), 2)
-    total_duration_min = round(float(geom_res.duration_min or 0.0), 1)
+    raw_travel_min = float(geom_res.duration_min or 0.0)
     if geom_res.fallback_used or total_distance_km <= 0:
         total_distance_km = round(
             sum(_haversine_km(full_path_coords[i], full_path_coords[i + 1]) * 1.25 for i in range(len(full_path_coords) - 1)),
             2,
         )
-        speed_kmh = 14.0 if vehicle_clean == "bike" else 26.0
-        total_duration_min = round((total_distance_km / speed_kmh) * 60.0, 1)
+        speed_kmh = 13.0 if vehicle_clean == "bike" else 18.0
+        raw_travel_min = (total_distance_km / speed_kmh) * 60.0
+    elif vehicle_clean == "bike":
+        # Perfil 'foot' retorna duração a pé (~5 km/h); recalibra para bike urbana (~13 km/h com semáforos)
+        raw_travel_min = (total_distance_km / 13.0) * 60.0
+    else:
+        # Carro em área urbana (trânsito + semáforos + manobra): aplica fator urbano 1.45x sobre OSRM livre
+        raw_travel_min = raw_travel_min * 1.45
+
+    # Tempo realista de serviço nas entregas (estacionar, portaria, entrega e baixa)
+    num_stops = len(ordered_stops)
+    total_packages = sum(int(s.get("packages_count") or 1) for s in ordered_stops)
+    extra_packages = max(0, total_packages - num_stops)
+    if vehicle_clean == "bike":
+        service_min = (num_stops * 1.6) + (extra_packages * 0.30)
+    else:
+        service_min = (num_stops * 2.2) + (extra_packages * 0.35)
+
+    total_duration_min = round(raw_travel_min + service_min, 1)
 
     now = datetime.now()
     vehicle_label = "Bike" if vehicle_clean == "bike" else "Carro"
@@ -371,6 +405,10 @@ def _save_solo_route(data: Dict) -> None:
                 existing.name = data["name"]
                 existing.status = data["status"]
                 existing.stops = data["stops"]
+                existing.route_geometry = data.get("route_geometry")
+                existing.total_distance_km = data.get("total_distance_km", existing.total_distance_km)
+                existing.total_duration_min = data.get("total_duration_min", existing.total_duration_min)
+                existing.total_stops = data.get("total_stops", len(data["stops"]))
                 existing.delivered_count = data["delivered_count"]
                 existing.failed_count = data["failed_count"]
                 existing.revenue_value = data.get("revenue_value")
@@ -555,3 +593,166 @@ def delete_solo_route(route_id: str) -> bool:
         _save_fallback(new_items)
         return True
     return False
+
+
+async def edit_solo_route_stops(
+    route_id: str,
+    action: str,
+    stop_index: Optional[int] = None,
+    address: Optional[str] = None,
+    lat: Optional[float] = None,
+    lng: Optional[float] = None,
+    bairro: Optional[str] = None,
+    cep: Optional[str] = None,
+    packages_count: int = 1,
+) -> Optional[Dict]:
+    """
+    Permite adicionar, corrigir ou remover paradas em uma Rota Rápida ativa.
+    Preserva paradas já concluídas (delivered/failed), reotimiza as paradas pendentes
+    com OSRM + OR-Tools no veículo original e recalcula KM, duração e geometria.
+    """
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+
+    if action not in ("add", "update", "remove"):
+        raise ValueError("Ação inválida (use add, update ou remove)")
+
+    stops = list(route.get("stops") or [])
+
+    if action == "add":
+        if not address or not address.strip():
+            raise ValueError("Informe o endereço da nova parada.")
+        pt = await _geocode_one(address.strip(), lat, lng)
+        stops.append(
+            {
+                "index": len(stops) + 1,
+                "address": address.strip(),
+                "lat": pt["lat"],
+                "lng": pt["lng"],
+                "bairro": (bairro or "").strip(),
+                "cep": (cep or "").strip(),
+                "packages_count": int(packages_count or 1),
+                "status": "pending",
+                "failure_reason": None,
+                "notes": "",
+                "completed_at": None,
+            }
+        )
+    elif action == "update":
+        if stop_index is None:
+            raise ValueError("Informe o índice da parada para editar.")
+        if not address or not address.strip():
+            raise ValueError("Informe o novo endereço.")
+        target = next((s for s in stops if int(s.get("index", 0)) == int(stop_index)), None)
+        if not target:
+            raise ValueError("Parada não encontrada.")
+        pt = await _geocode_one(address.strip(), lat, lng)
+        target["address"] = address.strip()
+        target["lat"] = pt["lat"]
+        target["lng"] = pt["lng"]
+        if bairro is not None:
+            target["bairro"] = bairro.strip()
+        if cep is not None:
+            target["cep"] = cep.strip()
+    elif action == "remove":
+        if stop_index is None:
+            raise ValueError("Informe o índice da parada para remover.")
+        new_stops = [s for s in stops if int(s.get("index", 0)) != int(stop_index)]
+        if len(new_stops) == len(stops):
+            raise ValueError("Parada não encontrada.")
+        if not new_stops:
+            raise ValueError("A rota precisa manter pelo menos 1 parada.")
+        stops = new_stops
+
+    # Separa paradas já concluídas das pendentes para reotimizar apenas o que falta fazer
+    done_stops = [s for s in stops if s.get("status") in ("delivered", "failed")]
+    pending_stops = [s for s in stops if s.get("status") not in ("delivered", "failed")]
+
+    vehicle_clean = "bike" if (route.get("vehicle") or "car").lower() == "bike" else "car"
+    osrm = _get_osrm_client(vehicle_clean)
+
+    # Ponto de ancoragem para reotimizar as pendentes: última concluída ou início da rota
+    if done_stops:
+        anchor_lat = done_stops[-1]["lat"]
+        anchor_lng = done_stops[-1]["lng"]
+    else:
+        anchor_lat = route["start_lat"]
+        anchor_lng = route["start_lng"]
+
+    end_pt = None
+    if route.get("end_lat") is not None and route.get("end_lng") is not None:
+        end_pt = (route["end_lat"], route["end_lng"])
+
+    ordered_pending = pending_stops
+    if len(pending_stops) >= 2:
+        nodes_coords: List[Tuple[float, float]] = [(anchor_lat, anchor_lng)] + [
+            (s["lat"], s["lng"]) for s in pending_stops
+        ]
+        end_idx: Optional[int] = None
+        if end_pt is not None:
+            nodes_coords.append(end_pt)
+            end_idx = len(nodes_coords) - 1
+
+        matrix_res = await osrm.get_distance_matrix_async(nodes_coords)
+        dist_km = matrix_res.distances_km
+        dur_min = matrix_res.durations_min
+        if not dur_min:
+            speed_kmh = 13.0 if vehicle_clean == "bike" else 18.0
+            dur_min = [[(d / speed_kmh) * 60.0 for d in row] for row in dist_km]
+
+        n_nodes = len(nodes_coords)
+        cost_matrix = [
+            [int(round((dur_min[i][j] * 60.0) * 0.6 + (dist_km[i][j] * 1000.0) * 0.4)) for j in range(n_nodes)]
+            for i in range(n_nodes)
+        ]
+        order = _solve_tsp_order(cost_matrix, start_idx=0, end_idx=end_idx)
+        stop_order = [i - 1 for i in order if i != 0 and i != end_idx]
+        ordered_pending = [pending_stops[i] for i in stop_order]
+
+    final_stops = []
+    for seq, st in enumerate(done_stops + ordered_pending, start=1):
+        st_copy = dict(st)
+        st_copy["index"] = seq
+        final_stops.append(st_copy)
+
+    # Recalcula geometria, KM e previsão de tempo realista
+    full_path_coords = [(route["start_lat"], route["start_lng"])] + [
+        (s["lat"], s["lng"]) for s in final_stops
+    ]
+    if end_pt is not None:
+        full_path_coords.append(end_pt)
+
+    geom_res = await osrm.get_route_geometry_async(full_path_coords)
+    total_distance_km = round(float(geom_res.distance_km or 0.0), 2)
+    raw_travel_min = float(geom_res.duration_min or 0.0)
+    if geom_res.fallback_used or total_distance_km <= 0:
+        total_distance_km = round(
+            sum(_haversine_km(full_path_coords[i], full_path_coords[i + 1]) * 1.25 for i in range(len(full_path_coords) - 1)),
+            2,
+        )
+        speed_kmh = 13.0 if vehicle_clean == "bike" else 18.0
+        raw_travel_min = (total_distance_km / speed_kmh) * 60.0
+    elif vehicle_clean == "bike":
+        raw_travel_min = (total_distance_km / 13.0) * 60.0
+    else:
+        raw_travel_min = raw_travel_min * 1.45
+
+    num_stops = len(final_stops)
+    total_packages = sum(int(s.get("packages_count") or 1) for s in final_stops)
+    extra_packages = max(0, total_packages - num_stops)
+    if vehicle_clean == "bike":
+        service_min = (num_stops * 1.6) + (extra_packages * 0.30)
+    else:
+        service_min = (num_stops * 2.2) + (extra_packages * 0.35)
+
+    route["stops"] = final_stops
+    route["route_geometry"] = geom_res.geometry if geom_res and geom_res.geometry else route.get("route_geometry")
+    route["total_distance_km"] = total_distance_km
+    route["total_duration_min"] = round(raw_travel_min + service_min, 1)
+    route["total_stops"] = len(final_stops)
+    route["delivered_count"] = sum(1 for s in final_stops if s.get("status") == "delivered")
+    route["failed_count"] = sum(1 for s in final_stops if s.get("status") == "failed")
+
+    _save_solo_route(route)
+    return route

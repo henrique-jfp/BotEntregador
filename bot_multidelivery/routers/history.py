@@ -67,12 +67,23 @@ async def list_history_sessions(limit: int = 100):
                 "index": idx + 1,
                 "label": f"Rota {idx + 1}",
                 "route_id": route.id,
-                "color": route.color or "#6366f1",
+                "color": route.color or "#10B981",
                 "total": r_total,
                 "delivered": r_delivered,
                 "failed": r_failed,
                 "is_completed": (r_total > 0 and (r_delivered + r_failed) >= r_total) or str(route.status) == "completed",
                 "assigned_to": route.assigned_to_name or "Admin",
+                "stops": [
+                    {
+                        "index": p_idx + 1,
+                        "id": getattr(pt, "package_id", str(p_idx + 1)),
+                        "address": pt.address,
+                        "bairro": getattr(pt, "bairro", "") or "",
+                        "status": getattr(pt, "status", "pending") or "pending",
+                        "failure_reason": getattr(pt, "failure_reason", None),
+                    }
+                    for p_idx, pt in enumerate(route.optimized_order or [])
+                ],
             })
 
         created_iso = s.created_at.isoformat() if s.created_at else None

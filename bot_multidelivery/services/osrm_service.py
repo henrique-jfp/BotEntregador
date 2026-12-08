@@ -244,20 +244,37 @@ class OSRMClient:
         sources: List[int],
         destinations: List[int],
     ) -> DistanceMatrixResult:
-        max_sources = max(self.max_points - len(destinations), 1)
-        distances_km: List[List[float]] = []
-        durations_min: List[List[float]] = []
+        chunk_size = max(self.max_points // 2, 1)
+        n_src = len(sources)
+        n_dst = len(destinations)
+        distances_km: List[List[float]] = [[0.0] * n_dst for _ in range(n_src)]
+        durations_min: List[List[float]] = [[0.0] * n_dst for _ in range(n_src)]
+        has_durations = True
 
-        for i in range(0, len(sources), max_sources):
-            batch_sources = sources[i:i + max_sources]
-            batch_result = self._get_distance_matrix_sync(points, batch_sources, destinations)
-            distances_km.extend(batch_result.distances_km)
-            if batch_result.durations_min:
-                durations_min.extend(batch_result.durations_min)
+        for s_off in range(0, n_src, chunk_size):
+            s_slice = sources[s_off:s_off + chunk_size]
+            for d_off in range(0, n_dst, chunk_size):
+                d_slice = destinations[d_off:d_off + chunk_size]
+                unique_global = list(dict.fromkeys(s_slice + d_slice))
+                idx_map = {g: local for local, g in enumerate(unique_global)}
+                sub_points = [points[g] for g in unique_global]
+                sub_src = [idx_map[g] for g in s_slice]
+                sub_dst = [idx_map[g] for g in d_slice]
+
+                res = self._get_distance_matrix_sync(sub_points, sub_src, sub_dst)
+                for r_i, row in enumerate(res.distances_km):
+                    for c_i, val in enumerate(row):
+                        distances_km[s_off + r_i][d_off + c_i] = val
+                if res.durations_min:
+                    for r_i, row in enumerate(res.durations_min):
+                        for c_i, val in enumerate(row):
+                            durations_min[s_off + r_i][d_off + c_i] = val
+                else:
+                    has_durations = False
 
         return DistanceMatrixResult(
             distances_km=distances_km,
-            durations_min=durations_min if durations_min else None,
+            durations_min=durations_min if has_durations else None,
             fallback_used=False,
         )
 
@@ -267,20 +284,37 @@ class OSRMClient:
         sources: List[int],
         destinations: List[int],
     ) -> DistanceMatrixResult:
-        max_sources = max(self.max_points - len(destinations), 1)
-        distances_km: List[List[float]] = []
-        durations_min: List[List[float]] = []
+        chunk_size = max(self.max_points // 2, 1)
+        n_src = len(sources)
+        n_dst = len(destinations)
+        distances_km: List[List[float]] = [[0.0] * n_dst for _ in range(n_src)]
+        durations_min: List[List[float]] = [[0.0] * n_dst for _ in range(n_src)]
+        has_durations = True
 
-        for i in range(0, len(sources), max_sources):
-            batch_sources = sources[i:i + max_sources]
-            batch_result = await self._get_distance_matrix_async(points, batch_sources, destinations)
-            distances_km.extend(batch_result.distances_km)
-            if batch_result.durations_min:
-                durations_min.extend(batch_result.durations_min)
+        for s_off in range(0, n_src, chunk_size):
+            s_slice = sources[s_off:s_off + chunk_size]
+            for d_off in range(0, n_dst, chunk_size):
+                d_slice = destinations[d_off:d_off + chunk_size]
+                unique_global = list(dict.fromkeys(s_slice + d_slice))
+                idx_map = {g: local for local, g in enumerate(unique_global)}
+                sub_points = [points[g] for g in unique_global]
+                sub_src = [idx_map[g] for g in s_slice]
+                sub_dst = [idx_map[g] for g in d_slice]
+
+                res = await self._get_distance_matrix_async(sub_points, sub_src, sub_dst)
+                for r_i, row in enumerate(res.distances_km):
+                    for c_i, val in enumerate(row):
+                        distances_km[s_off + r_i][d_off + c_i] = val
+                if res.durations_min:
+                    for r_i, row in enumerate(res.durations_min):
+                        for c_i, val in enumerate(row):
+                            durations_min[s_off + r_i][d_off + c_i] = val
+                else:
+                    has_durations = False
 
         return DistanceMatrixResult(
             distances_km=distances_km,
-            durations_min=durations_min if durations_min else None,
+            durations_min=durations_min if has_durations else None,
             fallback_used=False,
         )
 
@@ -323,6 +357,31 @@ class OSRMClient:
         )
 
     async def _get_route_geometry_async(self, points: List[Point]) -> RouteGeometryResult:
+        # Se ultrapassar o limite do OSRM público por chamada (~95 pts), divide em segmentos conectados
+        if len(points) > 95:
+            merged_coords: List[List[float]] = []
+            total_km = 0.0
+            total_min = 0.0
+            step = 94
+            for i in range(0, len(points) - 1, step):
+                seg = points[i:i + step + 1]
+                if len(seg) < 2:
+                    break
+                seg_res = await self._get_route_geometry_async(seg)
+                total_km += seg_res.distance_km
+                total_min += seg_res.duration_min
+                seg_coords = (seg_res.geometry or {}).get("coordinates") or []
+                if merged_coords and seg_coords:
+                    merged_coords.extend(seg_coords[1:])
+                else:
+                    merged_coords.extend(seg_coords)
+            return RouteGeometryResult(
+                geometry={"type": "LineString", "coordinates": merged_coords},
+                distance_km=total_km,
+                duration_min=total_min,
+                fallback_used=False,
+            )
+
         cache_key = self._make_cache_key("route", points, None, None, self.profile)
         cached = self._cache_get(cache_key)
         if cached:
