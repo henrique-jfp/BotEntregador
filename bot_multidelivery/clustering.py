@@ -13,6 +13,8 @@ from typing import List, Tuple, Dict, Optional
 import math
 import logging
 import random
+import re
+import unicodedata
 import numpy as np
 import os
 
@@ -25,35 +27,25 @@ logger = logging.getLogger(__name__)
 
 
 from bot_multidelivery.models import DeliveryPoint, DeliveryStop, Cluster
+from bot_multidelivery.utils.address_normalizer import (
+    haversine_meters,
+    normalize_stop_key,
+    normalize_street_key,
+)
+
+
+def _extract_street_key(address: str, lat: float = 0.0, lng: float = 0.0) -> str:
+    """
+    Normaliza o logradouro de um endereço para manter toda a rua/quarteirão junta.
+    Delega ao normalizador único em bot_multidelivery/utils/address_normalizer.py.
+    """
+    return normalize_street_key(address, lat, lng)
 
 
 def haversine_distance(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
     """Calcula distância em km entre dois pontos (fórmula de Haversine)"""
-    R = 6371  # Raio da Terra em km
-    
-    lat1_rad = math.radians(lat1)
-    lat2_rad = math.radians(lat2)
-    delta_lat = math.radians(lat2 - lat1)
-    delta_lng = math.radians(lng2 - lng1)
-    
-    a = math.sin(delta_lat/2)**2 + math.cos(lat1_rad) * math.cos(lat2_rad) * math.sin(delta_lng/2)**2
-    c = 2 * math.atan2(math.sqrt(a), math.sqrt(1-a))
-    
-    return R * c
+    return haversine_meters(lat1, lng1, lat2, lng2) / 1000.0
 
-
-import math
-import os
-import random
-from typing import List, Dict, Tuple, Optional
-import numpy as np
-from bot_multidelivery.models import DeliveryPoint, DeliveryStop, Cluster
-from bot_multidelivery.config import BotConfig
-from bot_multidelivery.services.osrm_service import osrm_client
-from bot_multidelivery.tsp_optimizer import TSPOptimizer, is_ortools_available
-from bot_multidelivery.proto_lookahead_router import lookahead_route
-
-import logging
 
 logger = logging.getLogger("bot_multidelivery.clustering")
 
@@ -101,13 +93,21 @@ class TerritoryDivider:
         has_valid_addresses = True
         
         for point in points:
-            # Normaliza endereço: trim, lowercase, remove excesso de espaços
-            normalized_addr = ' '.join(point.address.strip().lower().split())
-            
-            if not normalized_addr or normalized_addr == "unknown":
+            raw_addr = (getattr(point, "address", "") or "").strip()
+            if not raw_addr or raw_addr.lower() == "unknown":
                 has_valid_addresses = False
                 break
-            
+
+            # Normalização canônica única: unifica 'R Bolívar, 7' e 'Rua Bolivar, 7'
+            normalized_addr = normalize_stop_key(
+                raw_addr,
+                float(getattr(point, "lat", 0.0) or 0.0),
+                float(getattr(point, "lng", 0.0) or 0.0),
+            )
+            if normalized_addr.startswith("coord_"):
+                has_valid_addresses = False
+                break
+
             if normalized_addr not in address_groups:
                 address_groups[normalized_addr] = []
             address_groups[normalized_addr].append(point)
@@ -158,18 +158,395 @@ class TerritoryDivider:
     
     # ==================== DIVISÃO TERRITORIAL ====================
     
-    def divide_into_clusters(self, points: List[DeliveryPoint], k: int) -> List[Cluster]:
+    def divide_into_clusters(
+        self,
+        points: List[DeliveryPoint],
+        k: int,
+        strategy: str = "loop",
+        balance_mode: str = "equal",
+    ) -> List[Cluster]:
         """
-        Divide pontos em K territórios usando Divisão Angular (fatias de pizza a partir da base).
-        Isso garante que os entregadores nunca se cruzem e cada um atenda seu próprio arco.
+        Divide pontos em territórios conforme a estratégia selecionada:
+        - 'loop': Laço perfeito — K zonas 2D compactas e equilibradas (micro-bolsões reais
+          por rua, sem sobreposição e sem corredores retos) fechadas na base.
+          `balance_mode`: 'equal' (equilibrado) ou 'lighter_far' (laço distante mais leve).
+        - 'street': Cria automaticamente 1 subrota para cada rua única do romaneio.
         """
         if not points:
             return []
-        if len(points) < k:
-            return [Cluster(id=i, center_lat=p.lat, center_lng=p.lng, points=[p]) for i, p in enumerate(points)]
 
-        logger.info(f"🍕 Dividindo {len(points)} pacotes em {k} fatias (setores radiais absolutos)...")
-        return self._divide_by_angle(points, k)
+        strat = (strategy or "loop").strip().lower()
+        if strat == "street":
+            logger.info(f"🛣️ Dividindo {len(points)} pacotes POR RUA (1 subrota por rua)...")
+            return self._divide_by_street(points)
+
+        if k <= 1:
+            center_lat = sum(p.lat for p in points) / len(points)
+            center_lng = sum(p.lng for p in points) / len(points)
+            return [Cluster(id=0, center_lat=center_lat, center_lng=center_lng, points=list(points))]
+
+        logger.info(
+            f"🔄 Dividindo {len(points)} pacotes em {k} subrotas LAÇO PERFEITO "
+            f"(2D compacto + balance_mode='{balance_mode}')..."
+        )
+        return self._divide_by_loop(points, k, balance_mode=balance_mode)
+
+    def _divide_by_street(self, points: List[DeliveryPoint]) -> List[Cluster]:
+        """Cria automaticamente 1 subrota para cada rua única do romaneio."""
+        street_map: Dict[str, List[DeliveryPoint]] = {}
+        for p in points:
+            s_key = _extract_street_key(getattr(p, "address", ""), getattr(p, "lat", 0.0), getattr(p, "lng", 0.0))
+            street_map.setdefault(s_key, []).append(p)
+
+        # Ordena ruas por proximidade à base (ou volume) para apresentação limpa
+        blocks = list(street_map.values())
+        blocks.sort(
+            key=lambda blk: haversine_distance(
+                self.base_lat,
+                self.base_lng,
+                sum(p.lat for p in blk) / len(blk),
+                sum(p.lng for p in blk) / len(blk),
+            )
+        )
+
+        result_clusters: List[Cluster] = []
+        for cid, pts in enumerate(blocks):
+            c_lat = sum(pt.lat for pt in pts) / len(pts)
+            c_lng = sum(pt.lng for pt in pts) / len(pts)
+            result_clusters.append(Cluster(id=cid, center_lat=c_lat, center_lng=c_lng, points=pts))
+
+        logger.info(f"✅ Divisão POR RUA: {len(points)} pacotes → {len(result_clusters)} subrotas (1 por rua)")
+        return result_clusters
+
+    @staticmethod
+    def _build_micro_pockets(
+        points: List[DeliveryPoint],
+        radius_m: float = 95.0,
+    ) -> List[Dict]:
+        """
+        Agrupa entregas em micro-bolsões reais por rua usando componentes conexos (Union-Find):
+        pontos no mesmo logradouro (`normalize_street_key`) a até `radius_m` (~95 m) entre si
+        ficam indivisíveis, evitando cortes artificiais de grade em ruas curtas.
+        """
+        street_buckets: Dict[str, List[DeliveryPoint]] = {}
+        for p in points:
+            s_key = _extract_street_key(
+                getattr(p, "address", ""),
+                float(getattr(p, "lat", 0.0) or 0.0),
+                float(getattr(p, "lng", 0.0) or 0.0),
+            )
+            street_buckets.setdefault(s_key, []).append(p)
+
+        blocks: List[Dict] = []
+        for s_key, pts in street_buckets.items():
+            n = len(pts)
+            parent = list(range(n))
+
+            def _find(x: int) -> int:
+                while parent[x] != x:
+                    parent[x] = parent[parent[x]]
+                    x = parent[x]
+                return x
+
+            def _union(a: int, b: int) -> None:
+                ra, rb = _find(a), _find(b)
+                if ra != rb:
+                    parent[rb] = ra
+
+            for i in range(n):
+                lat_i = float(getattr(pts[i], "lat", 0.0) or 0.0)
+                lng_i = float(getattr(pts[i], "lng", 0.0) or 0.0)
+                for j in range(i + 1, n):
+                    lat_j = float(getattr(pts[j], "lat", 0.0) or 0.0)
+                    lng_j = float(getattr(pts[j], "lng", 0.0) or 0.0)
+                    if haversine_meters(lat_i, lng_i, lat_j, lng_j) <= radius_m:
+                        _union(i, j)
+
+            comp_map: Dict[int, List[DeliveryPoint]] = {}
+            for i in range(n):
+                comp_map.setdefault(_find(i), []).append(pts[i])
+
+            for comp_pts in comp_map.values():
+                blocks.append({
+                    "street": s_key,
+                    "pts": comp_pts,
+                    "lat": sum(float(x.lat) for x in comp_pts) / len(comp_pts),
+                    "lng": sum(float(x.lng) for x in comp_pts) / len(comp_pts),
+                    "w": len(comp_pts),
+                })
+
+        return blocks
+
+    def _divide_by_loop(
+        self,
+        points: List[DeliveryPoint],
+        k: int,
+        balance_mode: str = "equal",
+        micro_pocket_radius_m: float = 95.0,
+    ) -> List[Cluster]:
+        """
+        Laço Perfeito:
+        1. Agrupa por micro-bolsões reais (mesma rua + Union-Find ≤ ~95 m) para preservar
+           ruas curtas indivisíveis sem cortes artificiais de grade.
+        2. Roda K-Means++ 2D ponderado nos micro-bolsões para formar zonas compactas.
+        3. Balanceia as fronteiras sem ciclos (anti-ping-pong), respeitando teto de peso,
+           melhoria estrita do equilíbrio, trava de salto (gap penalty) e modo configurável
+           ('equal' vs 'lighter_far'), mantendo sempre o melhor estado encontrado.
+        """
+        blocks = self._build_micro_pockets(points, radius_m=micro_pocket_radius_m)
+
+        # Se houver menos micro-bolsões que K, fallback para parada exata
+        if len(blocks) < k:
+            stops = self.group_packages_by_address(points)
+            blocks = [
+                {
+                    "street": _extract_street_key(s.address, s.lat, s.lng),
+                    "pts": s.packages,
+                    "lat": s.lat,
+                    "lng": s.lng,
+                    "w": len(s.packages),
+                }
+                for s in stops
+            ]
+
+        effective_k = min(k, len(blocks))
+        if effective_k <= 1:
+            c_lat = sum(p.lat for p in points) / len(points)
+            c_lng = sum(p.lng for p in points) / len(points)
+            return [Cluster(id=0, center_lat=c_lat, center_lng=c_lng, points=list(points))]
+
+        def _sq_dist(a_lat: float, a_lng: float, b_lat: float, b_lng: float) -> float:
+            # Corrige escala de longitude pela latitude média
+            cos_lat = math.cos(math.radians((a_lat + b_lat) * 0.5))
+            dlon = (a_lng - b_lng) * cos_lat
+            dlat = a_lat - b_lat
+            return dlat * dlat + dlon * dlon
+
+        # 1. Inicialização determinística tipo K-Means++ (primeiro mais distante da base, depois max-min)
+        centroids: List[Tuple[float, float]] = []
+        first_blk = max(blocks, key=lambda b: _sq_dist(b["lat"], b["lng"], self.base_lat, self.base_lng))
+        centroids.append((first_blk["lat"], first_blk["lng"]))
+        while len(centroids) < effective_k:
+            nxt_blk = max(
+                blocks,
+                key=lambda b: min(_sq_dist(b["lat"], b["lng"], c[0], c[1]) for c in centroids),
+            )
+            centroids.append((nxt_blk["lat"], nxt_blk["lng"]))
+
+        # 2. K-Means 2D ponderado (15 iterações) para formar regiões compactas
+        assign = [0] * len(blocks)
+        for _ in range(15):
+            changed = False
+            for idx, b in enumerate(blocks):
+                best_c = min(range(effective_k), key=lambda c: _sq_dist(b["lat"], b["lng"], centroids[c][0], centroids[c][1]))
+                if assign[idx] != best_c:
+                    assign[idx] = best_c
+                    changed = True
+            for c in range(effective_k):
+                members = [blocks[i] for i in range(len(blocks)) if assign[i] == c]
+                if members:
+                    w_sum = sum(m["w"] for m in members)
+                    centroids[c] = (
+                        sum(m["lat"] * m["w"] for m in members) / w_sum,
+                        sum(m["lng"] * m["w"] for m in members) / w_sum,
+                    )
+            if not changed:
+                break
+
+        # 3. Balanceamento rigoroso de fronteiras (sem ping-pong, com trava de salto e balance_mode)
+        total_w = sum(b["w"] for b in blocks)
+        base_target = total_w / float(effective_k)
+        b_mode = (balance_mode or "equal").strip().lower()
+        if b_mode not in ("equal", "lighter_far"):
+            b_mode = "equal"
+
+        if b_mode == "lighter_far" and effective_k >= 2:
+            # Clusters mais distantes da base recebem alvo suavemente menor (~8-10% mais leves),
+            # sempre respeitando o teto máximo global por rota.
+            order_by_dist = sorted(
+                range(effective_k),
+                key=lambda c: haversine_meters(self.base_lat, self.base_lng, centroids[c][0], centroids[c][1]),
+            )
+            multipliers = [0.0] * effective_k
+            for rank, cid in enumerate(order_by_dist):
+                # Interpola linearmente de +0.08 (mais próximo) até -0.08 (mais distante)
+                frac = rank / float(effective_k - 1)
+                multipliers[cid] = 1.08 - 0.16 * frac
+            m_sum = sum(multipliers) or float(effective_k)
+            target_ws = [total_w * (multipliers[c] / m_sum) for c in range(effective_k)]
+            global_cap = math.ceil(base_target * 1.15)
+            max_ws = [min(global_cap, math.ceil(target_ws[c] * 1.10)) for c in range(effective_k)]
+            min_ws = [max(1, math.floor(target_ws[c] * 0.88)) for c in range(effective_k)]
+        else:
+            target_ws = [base_target] * effective_k
+            max_ws = [math.ceil(base_target * 1.12)] * effective_k
+            min_ws = [max(1, math.floor(base_target * 0.88))] * effective_k
+
+        # Pré-calcula matriz de distâncias reais (m) entre micro-bolsões para trava de salto (gap penalty)
+        n_blocks = len(blocks)
+        block_dist_m = [
+            [
+                0.0
+                if i == j
+                else haversine_meters(blocks[i]["lat"], blocks[i]["lng"], blocks[j]["lat"], blocks[j]["lng"])
+                for j in range(n_blocks)
+            ]
+            for i in range(n_blocks)
+        ]
+
+        def _cluster_weights(state: List[int]) -> List[int]:
+            ws_local = [0] * effective_k
+            for i, c in enumerate(state):
+                ws_local[c] += blocks[i]["w"]
+            return ws_local
+
+        def _state_score(ws_local: List[int]) -> Tuple[int, float, int]:
+            overflow = sum(
+                max(0, ws_local[c] - max_ws[c]) + max(0, min_ws[c] - ws_local[c])
+                for c in range(effective_k)
+            )
+            spread = max(ws_local) - min(ws_local)
+            if b_mode == "lighter_far":
+                primary_dev = round(max(abs(ws_local[c] - target_ws[c]) for c in range(effective_k)), 4)
+            else:
+                primary_dev = float(spread)
+            return (overflow, primary_dev, spread)
+
+        def _nearest_neighbor_m(blk_idx: int, cluster_indices: List[int], fallback_centroid: Tuple[float, float]) -> float:
+            others = [j for j in cluster_indices if j != blk_idx]
+            if not others:
+                return haversine_meters(
+                    blocks[blk_idx]["lat"],
+                    blocks[blk_idx]["lng"],
+                    fallback_centroid[0],
+                    fallback_centroid[1],
+                )
+            return min(block_dist_m[blk_idx][j] for j in others)
+
+        visited_states = {tuple(assign)}
+        forbidden_reversals = set()  # proíbe mover de volta (blk_idx, dst -> src)
+        best_assign = list(assign)
+        best_score = _state_score(_cluster_weights(assign))
+
+        gap_ratio_limit = 2.5
+        gap_floor_m = 250.0
+
+        for _ in range(n_blocks * 3):
+            ws = _cluster_weights(assign)
+            cur_score = _state_score(ws)
+
+            over_clusters = [c for c in range(effective_k) if ws[c] > max_ws[c]]
+            under_clusters = [c for c in range(effective_k) if ws[c] < min_ws[c] or ws[c] == 0]
+            if not over_clusters and not under_clusters:
+                if b_mode != "lighter_far" or cur_score[1] <= 2.0:
+                    break
+
+            # Ordena origens (maior excesso em relação ao alvo) e destinos (maior déficit)
+            src_order = sorted(range(effective_k), key=lambda c: ws[c] - target_ws[c], reverse=True)
+            dst_order = sorted(range(effective_k), key=lambda c: ws[c] - target_ws[c])
+
+            members_by_cluster = [
+                [i for i in range(n_blocks) if assign[i] == c]
+                for c in range(effective_k)
+            ]
+
+            chosen_move = None  # (priority_key, blk_idx, src, dst, new_score)
+
+            for src in src_order:
+                src_indices = members_by_cluster[src]
+                if len(src_indices) <= 1:
+                    continue
+                if ws[src] <= min_ws[src]:
+                    continue
+
+                for dst in dst_order:
+                    if dst == src:
+                        continue
+                    if (ws[src] - target_ws[src]) - (ws[dst] - target_ws[dst]) <= 1.0:
+                        continue
+
+                    dst_indices = members_by_cluster[dst]
+
+                    for blk_idx in src_indices:
+                        if (blk_idx, src, dst) in forbidden_reversals:
+                            continue
+
+                        w_blk = blocks[blk_idx]["w"]
+                        # Trava de capacidade: nunca estourar max_ws[dst]
+                        if ws[dst] + w_blk > max_ws[dst]:
+                            continue
+
+                        new_ws = list(ws)
+                        new_ws[src] -= w_blk
+                        new_ws[dst] += w_blk
+                        new_score = _state_score(new_ws)
+
+                        # Só aceita transferência que reduza efetivamente o desequilíbrio
+                        if new_score >= cur_score:
+                            continue
+
+                        candidate_state = list(assign)
+                        candidate_state[blk_idx] = dst
+                        state_tuple = tuple(candidate_state)
+                        if state_tuple in visited_states:
+                            continue
+
+                        # Trava de salto (gap penalty): impede migrar bloco muito mais perto da origem que do destino
+                        d_src_nn = _nearest_neighbor_m(blk_idx, src_indices, centroids[src])
+                        d_dst_nn = _nearest_neighbor_m(blk_idx, dst_indices, centroids[dst])
+                        if d_dst_nn > max(gap_floor_m, d_src_nn * gap_ratio_limit):
+                            continue
+
+                        # Custo geométrico real na fronteira + penalidade de salto suave
+                        gap_excess = max(0.0, d_dst_nn - d_src_nn)
+                        geo_cost = (d_dst_nn - d_src_nn) + 0.35 * gap_excess
+                        priority_key = (new_score[0], round(geo_cost, 2), new_score[1])
+
+                        if chosen_move is None or priority_key < chosen_move[0]:
+                            chosen_move = (priority_key, blk_idx, src, dst, new_score, state_tuple)
+
+            if chosen_move is None:
+                break
+
+            _, best_i, best_src, best_dst, new_score, state_tuple = chosen_move
+            assign[best_i] = best_dst
+            visited_states.add(state_tuple)
+            forbidden_reversals.add((best_i, best_dst, best_src))
+
+            # Atualiza centróides de src e dst
+            for c in (best_src, best_dst):
+                members = [blocks[i] for i in range(n_blocks) if assign[i] == c]
+                if members:
+                    w_sum = sum(m["w"] for m in members)
+                    centroids[c] = (
+                        sum(m["lat"] * m["w"] for m in members) / w_sum,
+                        sum(m["lng"] * m["w"] for m in members) / w_sum,
+                    )
+
+            if new_score < best_score:
+                best_score = new_score
+                best_assign = list(assign)
+
+        # Usa sempre o melhor estado encontrado (nunca termina pior que o inicial)
+        assign = best_assign
+
+        grouped: List[List[DeliveryPoint]] = [[] for _ in range(effective_k)]
+        for i, c in enumerate(assign):
+            grouped[c].extend(blocks[i]["pts"])
+
+        result_clusters: List[Cluster] = []
+        for cid, pts in enumerate(grouped):
+            if not pts:
+                continue
+            c_lat = sum(pt.lat for pt in pts) / len(pts)
+            c_lng = sum(pt.lng for pt in pts) / len(pts)
+            result_clusters.append(Cluster(id=cid, center_lat=c_lat, center_lng=c_lng, points=pts))
+
+        logger.info(
+            f"✅ Divisão LAÇO PERFEITO ({b_mode}): {len(blocks)} micro-bolsões → {len(result_clusters)} subrotas "
+            f"(pacotes={[len(c.points) for c in result_clusters]})"
+        )
+        return result_clusters
     
     def _divide_by_angle(self, points: List[DeliveryPoint], k: int) -> List[Cluster]:
         """
@@ -229,13 +606,6 @@ class TerritoryDivider:
             result_clusters.append(Cluster(id=i, center_lat=center_lat, center_lng=center_lng, points=pts))
 
         logger.info(f"🗺️ Divisão Radial (Fatias): {len(points)} pacotes -> {k} clusters. Balance: {[len(c.points) for c in result_clusters]}")
-        return result_clusters
-                center_lng = sum(pt.lng for pt in pts) / len(pts)
-            else:
-                center_lat = self.base_lat
-                center_lng = self.base_lng
-            result_clusters.append(Cluster(id=i, center_lat=center_lat, center_lng=center_lng, points=pts))
-
         return result_clusters
     
     # ==================== OTIMIZAÇÃO DE ROTA ====================
@@ -1029,138 +1399,6 @@ class TerritoryDivider:
         except Exception as e:
             logger.error(f"Erro ao obter matriz de distância OSRM: {e}")
             return self._haversine_matrix_points_to_centroids(points, centroids)
-
-    def enforce_disjoint_street_segments(self, clusters: List[Cluster], max_iterations: int = 3, round_decimals: int = 5, midpoint_thresh_m: float = 30.0):
-        """
-        Tenta alterar a atribuição de pontos entre clusters para evitar que duas rotas
-        utilizem o MESMO trecho de via (segmento de geometria OSRM).
-
-        Estratégia heurística:
-        - Para cada cluster gera a geometria da rota (base -> pontos -> base) via OSRM
-        - Extrai segmentos (pares de coordenadas consecutivas) e detecta conflitos
-        - Para cada segmento conflitante, move paradas próximas ao segmento do cluster 'perdedor'
-          para o cluster 'vencedor' (com critério simples: distância ao ponto médio do segmento)
-        - Recalcula centróides e repete até convergir ou atingir max_iterations
-
-        Esta é uma heurística prática (não é ótima), suficiente para reduzir sobreposição
-        de trechos em cenários urbanos quando entregadores atuam a pé.
-        """
-        try:
-            from bot_multidelivery.services.osrm_service import osrm_client
-        except Exception:
-            return clusters
-
-        for iteration in range(max_iterations):
-            segment_map = {}
-            cluster_segments = {}
-            conflicts = []
-
-            # Construir segmentos para cada cluster usando rota otimizada atual
-            for cluster in clusters:
-                try:
-                    # Otimiza rota temporariamente para extrair geometria
-                    optimized_points = self.optimize_cluster_route(cluster)
-                    coords = [(p.lat, p.lng) for p in optimized_points]
-                except Exception:
-                    coords = [(p.lat, p.lng) for p in cluster.points]
-
-                if not coords:
-                    cluster_segments[cluster.id] = set()
-                    continue
-
-                route_pts = [(self.base_lat, self.base_lng)] + coords + [(self.base_lat, self.base_lng)]
-                geom_res = osrm_client.get_route_geometry(route_pts)
-                coords_geom = []
-                try:
-                    coords_geom = geom_res.geometry.get('coordinates', []) if geom_res and geom_res.geometry else []
-                except Exception:
-                    coords_geom = []
-
-                segs = set()
-                for i in range(len(coords_geom) - 1):
-                    a = coords_geom[i]
-                    b = coords_geom[i + 1]
-                    # a, b are [lng, lat]
-                    lat1, lng1 = round(a[1], round_decimals), round(a[0], round_decimals)
-                    lat2, lng2 = round(b[1], round_decimals), round(b[0], round_decimals)
-                    key = tuple(sorted(((lat1, lng1), (lat2, lng2))))
-
-                    # detecta conflito se já existir mapa com outro cluster
-                    if key in segment_map and segment_map[key] != cluster.id:
-                        conflicts.append((cluster.id, segment_map[key], key))
-                    else:
-                        segment_map[key] = cluster.id
-
-                    segs.add(key)
-
-                cluster_segments[cluster.id] = segs
-
-            if not conflicts:
-                # convergiu: sem conflitos
-                break
-
-            # Resolver conflitos por heurística simples
-            for losing_id, winning_id, seg in conflicts:
-                # segmento midpoint
-                (lat1, lng1), (lat2, lng2) = seg
-                mid_lat = (lat1 + lat2) / 2.0
-                mid_lng = (lng1 + lng2) / 2.0
-
-                losing_cluster = next((c for c in clusters if c.id == losing_id), None)
-                winning_cluster = next((c for c in clusters if c.id == winning_id), None)
-                if not losing_cluster or not winning_cluster:
-                    continue
-
-                # Limitar quantos pontos podemos mover por conflito para evitar
-                # que um cluster fique desbalanceado (ex.: 38 vs 0 pacotes).
-                total_points = sum(len(c.points) for c in clusters)
-                avg_load = float(total_points) / max(1, len(clusters))
-                # Permite uma tolerância (20%) sobre a média
-                max_allowed_per_cluster = int(math.ceil(avg_load * 1.2))
-
-                moved_any = False
-                moves_this_conflict = 0
-                max_moves_per_conflict = 3  # evita movimentos em massa num só segmento
-
-                # encontra pontos do cluster perdedor próximos ao midpoint
-                for p in losing_cluster.points[:]:
-                    if moves_this_conflict >= max_moves_per_conflict:
-                        break
-
-                    # Não esvaziar completamente o cluster perdedor
-                    if len(losing_cluster.points) <= 1:
-                        break
-
-                    # Não ultrapassar capacidade do cluster vencedor
-                    if len(winning_cluster.points) >= max_allowed_per_cluster:
-                        break
-
-                    d_m = haversine_distance(p.lat, p.lng, mid_lat, mid_lng) * 1000.0
-                    if d_m <= midpoint_thresh_m:
-                        try:
-                            losing_cluster.points.remove(p)
-                            winning_cluster.points.append(p)
-                            moved_any = True
-                            moves_this_conflict += 1
-                        except ValueError:
-                            pass
-
-                # Se nada movido, move o ponto mais próximo do midpoint como fallback
-                if not moved_any and losing_cluster.points:
-                    pmin = min(losing_cluster.points, key=lambda p: haversine_distance(p.lat, p.lng, mid_lat, mid_lng))
-                    try:
-                        losing_cluster.points.remove(pmin)
-                        winning_cluster.points.append(pmin)
-                    except ValueError:
-                        pass
-
-            # Recalcular centróides simples após reatribuições
-            for c in clusters:
-                if c.points:
-                    c.center_lat = sum(p.lat for p in c.points) / len(c.points)
-                    c.center_lng = sum(p.lng for p in c.points) / len(c.points)
-
-        return clusters
 
     @staticmethod
     def _haversine_matrix_points_to_centroids(

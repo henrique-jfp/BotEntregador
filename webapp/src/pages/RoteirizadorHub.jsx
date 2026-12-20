@@ -8,7 +8,7 @@ import RouteAnalysisView from '../RouteAnalysisView'
  * - Padrão: ⚡ Rápida (rota única linha a linha / Excel, 100% independente)
  * - 🤖 Automática ↔ 🎨 Manual (conectadas entre si para quebrar romaneios em subrotas)
  */
-export default function RoteirizadorHub({ initialMode = 'rapida', onGoToHistory }) {
+export default function RoteirizadorHub({ initialMode = 'rapida', onGoToHistory, onGoToSeparation }) {
   const [mode, setMode] = useState(initialMode || 'rapida')
 
   useEffect(() => {
@@ -84,6 +84,7 @@ export default function RoteirizadorHub({ initialMode = 'rapida', onGoToHistory 
       ) : (
         <RouteAnalysisView
           externalMode={mode}
+          onGoToSeparation={onGoToSeparation}
           onModeChange={(nextMode) => {
             if (nextMode === 'automatic' || nextMode === 'creative') {
               setMode(nextMode)

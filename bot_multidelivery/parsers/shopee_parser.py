@@ -5,53 +5,20 @@ from typing import List, Dict
 from dataclasses import dataclass
 import openpyxl
 import re
+from bot_multidelivery.utils.address_normalizer import clean_display_address
 
 
 def clean_destination_address(raw_address: str) -> str:
     """
-    Limpa endereço da Shopee extraindo APENAS:
-    - Nome da rua (antes da primeira vírgula)
-    - Número do prédio (após a primeira vírgula, até encontrar espaço/vírgula/parêntese)
-    
+    Limpa e padroniza endereço da Shopee usando o normalizador único do projeto,
+    extraindo apenas 'Logradouro, Número' e padronizando abreviações (ex.: 'R.' -> 'Rua').
+
     Exemplos:
         "Rua Mena Barreto, 151, Portaria" -> "Rua Mena Barreto, 151"
+        "R Bolívar, 7, Apt 201" -> "Rua Bolívar, 7"
         "Rua Principado de Mônaco, 37, Apt 501(guarita tb pode deixar" -> "Rua Principado de Mônaco, 37"
-        "Rua Real Grandeza, 278, 601" -> "Rua Real Grandeza, 278"
     """
-    if not raw_address:
-        return ""
-    
-    # Remove espaços extras
-    address = raw_address.strip()
-    
-    # Divide pela primeira vírgula
-    parts = address.split(',', 2)  # Limita a 3 partes
-    
-    if len(parts) < 2:
-        # Se não tem vírgula, retorna o endereço como está
-        return address
-    
-    # Parte 1: Nome da rua
-    street_name = parts[0].strip()
-    
-    # [FIX] Remove lixo comum que aparece no nome da rua (antes da vírgula)
-    # Ex: "Rua X apt 201" -> "Rua X"
-    # Remove qualquer coisa que pareça "apt", "ap", "bloco", "loja" seguido de digitos ou no final
-    street_name = re.sub(r'\s+(?:apt\.?|ap\.?|apto\.?|bloco|bl\.?|loja|lj\.?|casa|sl\.?|sala)\s*.*$', '', street_name, flags=re.IGNORECASE)
-
-    # Parte 2: Número do prédio (extrai apenas dígitos do início)
-    number_part = parts[1].strip()
-    
-    # Extrai apenas o número (remove tudo após espaços, parênteses, vírgulas)
-    number_match = re.match(r'^(\d+[A-Za-z]?)', number_part)
-    if number_match:
-        building_number = number_match.group(1)
-    else:
-        # Se não encontrar número, usa a parte toda
-        building_number = number_part.split()[0] if ' ' in number_part else number_part
-    
-    # Retorna apenas rua + número
-    return f"{street_name}, {building_number}"
+    return clean_display_address(raw_address)
 
 
 @dataclass

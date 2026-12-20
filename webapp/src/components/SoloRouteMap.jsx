@@ -50,7 +50,7 @@ function makeEndIcon() {
   })
 }
 
-function makeStopIcon(index, status, isCurrent) {
+function makeStopIcon(index, status, isCurrent, packagesCount = 1) {
   const bg =
     status === 'delivered'
       ? '#10b981'
@@ -62,10 +62,14 @@ function makeStopIcon(index, status, isCurrent) {
   const ring = isCurrent
     ? '0 0 0 4px rgba(79,70,229,0.35), 0 3px 8px rgba(0,0,0,0.4)'
     : '0 2px 6px rgba(0,0,0,0.35)'
+  const pkgBadge =
+    packagesCount > 1
+      ? `<span style="position:absolute;top:-7px;right:-8px;min-width:17px;height:17px;padding:0 4px;border-radius:999px;background:#F59E0B;color:#0F172A;font-weight:900;font-size:10px;line-height:15px;text-align:center;border:1.5px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,0.35);">${packagesCount}</span>`
+      : ''
 
   return L.divIcon({
     className: 'solo-map-pin',
-    html: `<div style="width:28px;height:28px;border-radius:50%;background:${bg};color:#fff;font-weight:900;font-size:12px;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:${ring}">${index}</div>`,
+    html: `<div style="position:relative;width:28px;height:28px;border-radius:50%;background:${bg};color:#fff;font-weight:900;font-size:12px;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:${ring}">${index}${pkgBadge}</div>`,
     iconSize: [28, 28],
     iconAnchor: [14, 14],
   })
@@ -75,7 +79,7 @@ function makeStopIcon(index, status, isCurrent) {
  * Mapa interativo (react-leaflet) da Rota Rápida (Solo).
  * Altura inline explícita para garantir renderização em qualquer layout mobile/desktop.
  */
-export default function SoloRouteMap({ route, nextStopIndex = null }) {
+export default function SoloRouteMap({ route, nextStopIndex = null, selectedStopIndex = null, onSelectStop = null }) {
   const fitTriggerRef = useRef(null)
 
   const { polylineCoords, boundsPoints, center, showEndPin } = useMemo(() => {
@@ -106,6 +110,12 @@ export default function SoloRouteMap({ route, nextStopIndex = null }) {
       poly = route.route_geometry.coordinates
         .filter((c) => Array.isArray(c) && c.length >= 2)
         .map(([lng, lat]) => [Number(lat), Number(lng)])
+    } else if (Array.isArray(route.route_geometry) && route.route_geometry.length >= 2) {
+      const [firstA, firstB] = route.route_geometry[0] || []
+      const looksLikeLngLat = Math.abs(Number(firstA)) > 34 && Math.abs(Number(firstB)) <= 34
+      poly = route.route_geometry
+        .filter((c) => Array.isArray(c) && c.length >= 2)
+        .map((c) => (looksLikeLngLat ? [Number(c[1]), Number(c[0])] : [Number(c[0]), Number(c[1])]))
     }
     if (poly.length < 2) {
       poly = pts
@@ -178,17 +188,23 @@ export default function SoloRouteMap({ route, nextStopIndex = null }) {
 
         {(route.stops || []).map((stop) => {
           if (stop.lat == null || stop.lng == null) return null
-          const isCurrent = nextStopIndex === stop.index
+          const activeTarget = selectedStopIndex ?? nextStopIndex
+          const isCurrent = activeTarget === stop.index
+          const pkgCount = Number(stop.packages_count || 1)
           return (
             <Marker
               key={stop.index}
               position={[Number(stop.lat), Number(stop.lng)]}
-              icon={makeStopIcon(stop.index, stop.status, isCurrent)}
+              icon={makeStopIcon(stop.index, stop.status, isCurrent, pkgCount)}
               zIndexOffset={isCurrent ? 500 : 100}
+              eventHandlers={onSelectStop ? { click: () => onSelectStop(stop.index) } : undefined}
             >
               <Popup>
                 <div className="text-xs space-y-1.5">
-                  <p className="font-bold">Parada #{stop.index}</p>
+                  <p className="font-bold">
+                    Parada #{stop.index}
+                    {pkgCount > 1 ? ` • 📦 ${pkgCount} pacotes` : ''}
+                  </p>
                   <p>{stop.address}</p>
                   <a
                     href={`https://waze.com/ul?ll=${stop.lat},${stop.lng}&navigate=yes`}

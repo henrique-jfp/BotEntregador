@@ -45,7 +45,7 @@ from bot_multidelivery.services.web_scanner import scanner_app
 from fastapi import FastAPI, Request, HTTPException, APIRouter
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 import logging
 from bot_multidelivery.routers.auth import SESSION_COOKIE_NAME, parse_session
@@ -129,6 +129,40 @@ api_router = APIRouter(prefix="/api")
 async def ping():
     return {"status": "online", "version": "PWA v3.0", "timestamp": time.time()}
 
+
+@api_router.get("/waze/go")
+async def waze_go(request: Request, ll: str = "", q: str = "", addr: str = ""):
+    """
+    Redireciona (HTTP 302) direto para o app Waze via intent Android.
+    Usado pela notificação da parada: como o redirecionamento acontece no servidor (mesma navegação
+    aberta pelo clique na notificação), o Chrome permite abrir o app sem exigir um segundo toque.
+    Se o Chrome bloquear, cai na página ponte /open-waze.html com o botão manual.
+    """
+    from urllib.parse import quote, urlencode
+
+    # Sanitiza coordenadas (apenas números, vírgula, ponto e sinal)
+    ll_clean = "".join(ch for ch in ll if ch in "0123456789.,-")
+    query_part = f"ll={ll_clean}&navigate=yes" if ll_clean else f"q={quote(q)}&navigate=yes"
+
+    bridge_params = {"ll": ll_clean} if ll_clean else {"q": q}
+    if addr:
+        bridge_params["addr"] = addr
+    bridge_url = f"{request.url.scheme}://{request.url.netloc}/open-waze.html?{urlencode(bridge_params)}"
+    # Atrás do Cloudflare o esquema interno pode vir como http; força https no domínio público
+    if bridge_url.startswith("http://") and "localhost" not in bridge_url and "127.0.0.1" not in bridge_url:
+        bridge_url = "https://" + bridge_url[len("http://"):]
+
+    intent_url = (
+        f"intent://www.waze.com/ul?{query_part}"
+        "#Intent;scheme=https;package=com.waze;"
+        "action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;"
+        f"S.browser_fallback_url={quote(bridge_url, safe='')};end"
+    )
+    response = Response(status_code=302)
+    response.headers["Location"] = intent_url
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
 api_router.include_router(admin.router)
 api_router.include_router(auth.router)
 api_router.include_router(session.router)
@@ -148,6 +182,24 @@ print("✅ Routers Modulares incluídos com sucesso.")
 
 # Servir Frontend (SPA)
 frontend_path = Path("webapp/dist")
+
+# Arquivos que NUNCA podem ficar em cache (navegador nem Cloudflare), senão o celular
+# continua rodando um Service Worker antigo mesmo após o deploy.
+NO_CACHE_PATHS = {"/", "/index.html", "/service-worker.js", "/open-waze.html", "/manifest.json"}
+
+
+@scanner_app.middleware("http")
+async def no_cache_pwa_core_files(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path in NO_CACHE_PATHS:
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["CDN-Cache-Control"] = "no-store"
+        response.headers["Cloudflare-CDN-Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
+
+
 if frontend_path.exists():
     print(f"✅ Servindo frontend estático de: {frontend_path}")
     scanner_app.mount("/", StaticFiles(directory=str(frontend_path), html=True), name="static")

@@ -1,15 +1,49 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { FileUp, Sparkles, MapPin, AlertCircle, Users, Send, Map, TrendingUp, Navigation, Play, CheckCircle2, Flag, Tag } from 'lucide-react';
+import { FileUp, Sparkles, MapPin, AlertCircle, Users, Send, Map, TrendingUp, Navigation, Play, CheckCircle2, Flag, Tag, Bike, Car, Package, Trash2, Search, ChevronDown, ChevronUp, Crosshair, Loader2 } from 'lucide-react';
 import { useResponsive } from './hooks/useResponsive';
 import BarcodeScanner from './components/BarcodeScanner';
 import RoutePreviewMap from './components/RoutePreviewMap';
 import BaseLocationSelector from './components/BaseLocationSelector';
+import AddressAutocompleteInput from './components/AddressAutocompleteInput';
 import CreativeMode from './components/CreativeMode';
 import SubrouteExecutor from './components/SubrouteExecutor';
 import RouteClosingModal from './components/RouteClosingModal';
 import { fetchWithAuth } from './api_client';
 
-export default function RouteAnalysisView({ externalMode = null, onModeChange = null }) {
+const LAST_BASE_STORAGE_KEY = 'despachai_last_base';
+
+function isValidCoordPair(lat, lng) {
+  const nLat = Number(lat);
+  const nLng = Number(lng);
+  return (
+    Number.isFinite(nLat) &&
+    Number.isFinite(nLng) &&
+    nLat >= -90 &&
+    nLat <= 90 &&
+    nLng >= -180 &&
+    nLng <= 180 &&
+    Math.abs(nLat) > 0.01 &&
+    Math.abs(nLng) > 0.01
+  );
+}
+
+function loadSavedBaseFromStorage() {
+  try {
+    const raw = localStorage.getItem(LAST_BASE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (isValidCoordPair(parsed?.lat, parsed?.lng)) {
+      return {
+        lat: Number(parsed.lat),
+        lng: Number(parsed.lng),
+        address: typeof parsed.address === 'string' ? parsed.address : '',
+      };
+    }
+  } catch {}
+  return null;
+}
+
+export default function RouteAnalysisView({ externalMode = null, onModeChange = null, onGoToSeparation = null }) {
   const responsive = useResponsive();
   
   
@@ -46,6 +80,11 @@ export default function RouteAnalysisView({ externalMode = null, onModeChange = 
   const [savingName, setSavingName] = useState(false);
   const [importAnalysis, setImportAnalysis] = useState(null);
   const [numDeliverers, setNumDeliverers] = useState(2);
+  const [autoVehicle, setAutoVehicle] = useState('bike'); // 'bike' | 'car'
+  const [autoStrategy, setAutoStrategy] = useState('loop'); // 'loop' | 'street'
+  const [loopBalanceMode, setLoopBalanceMode] = useState('equal'); // 'equal' | 'lighter_far'
+  const [suspiciousPins, setSuspiciousPins] = useState([]);
+  const [changingVehicleRouteId, setChangingVehicleRouteId] = useState(null);
   const [routes, setRoutes] = useState([]);
   const [assignments, setAssignments] = useState({});
   const [editorInitialBlank, setEditorInitialBlank] = useState(false);
@@ -54,11 +93,20 @@ export default function RouteAnalysisView({ externalMode = null, onModeChange = 
   const [showClosingModal, setShowClosingModal] = useState(false);
   const [closingSummary, setClosingSummary] = useState(null);
   const [finalizingSession, setFinalizingSession] = useState(false);
+  const [showPackagesReview, setShowPackagesReview] = useState(false);
+  const [sessionPackages, setSessionPackages] = useState([]);
+  const [packagesSearch, setPackagesSearch] = useState('');
+  const [loadingPackages, setLoadingPackages] = useState(false);
   
   // ===== LOCALIZAÇÃO DA BASE =====
-  const [baseAddress, setBaseAddress] = useState('');
-  const [baseLat, setBaseLat] = useState(-22.9068);
-  const [baseLng, setBaseLng] = useState(-43.1729);
+  const initialSavedBase = loadSavedBaseFromStorage();
+  const [baseAddress, setBaseAddress] = useState(initialSavedBase?.address || '');
+  const [baseLat, setBaseLat] = useState(initialSavedBase?.lat ?? -22.9068);
+  const [baseLng, setBaseLng] = useState(initialSavedBase?.lng ?? -43.1729);
+  const [baseLatInput, setBaseLatInput] = useState(String(initialSavedBase?.lat ?? -22.9068));
+  const [baseLngInput, setBaseLngInput] = useState(String(initialSavedBase?.lng ?? -43.1729));
+  const [baseGpsLoading, setBaseGpsLoading] = useState(false);
+  const [baseStatusMsg, setBaseStatusMsg] = useState('');
   const [showBaseMap, setShowBaseMap] = useState(false);
   
   const [loading, setLoading] = useState(false);
@@ -66,6 +114,71 @@ export default function RouteAnalysisView({ externalMode = null, onModeChange = 
   const [deliverers, setDeliverers] = useState([]);
   const fileInputRef = useRef(null);
   const [showScanner, setShowScanner] = useState(false);
+
+  const updateBaseLocation = async (lat, lng, address = null, { persist = true, targetSessionId = null } = {}) => {
+    if (!isValidCoordPair(lat, lng)) return;
+    const nLat = Number(Number(lat).toFixed(6));
+    const nLng = Number(Number(lng).toFixed(6));
+    const nextAddress = address !== null ? address : baseAddress;
+
+    setBaseLat(nLat);
+    setBaseLng(nLng);
+    setBaseLatInput(String(nLat));
+    setBaseLngInput(String(nLng));
+    if (address !== null) setBaseAddress(address);
+
+    try {
+      localStorage.setItem(
+        LAST_BASE_STORAGE_KEY,
+        JSON.stringify({ lat: nLat, lng: nLng, address: nextAddress || '' })
+      );
+    } catch {}
+
+    const activeSid = targetSessionId || sessionId;
+    if (persist && activeSid) {
+      try {
+        await fetchWithAuth('/api/session/base', {
+          method: 'POST',
+          body: JSON.stringify({
+            session_id: activeSid,
+            base_lat: nLat,
+            base_lng: nLng,
+            base_address: nextAddress || '',
+          }),
+        });
+      } catch (e) {
+        console.warn('Falha ao sincronizar base na sessão:', e);
+      }
+    }
+  };
+
+  const handleUseCurrentBaseLocation = () => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setError('Geolocalização não está disponível neste navegador.');
+      return;
+    }
+    setBaseGpsLoading(true);
+    setBaseStatusMsg('');
+    setError(null);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const { latitude, longitude } = pos.coords;
+        const label = `Minha localização atual (${latitude.toFixed(5)}, ${longitude.toFixed(5)})`;
+        await updateBaseLocation(latitude, longitude, label, { persist: true });
+        setBaseStatusMsg(`📍 Base definida pela sua localização atual (${latitude.toFixed(5)}, ${longitude.toFixed(5)})`);
+        setBaseGpsLoading(false);
+      },
+      (err) => {
+        let msg = 'Não foi possível obter sua localização atual.';
+        if (err?.code === 1) msg = 'Permissão de localização negada. Libere o GPS no navegador para usar sua posição atual.';
+        else if (err?.code === 2) msg = 'Sinal de GPS indisponível no momento.';
+        else if (err?.code === 3) msg = 'Tempo esgotado ao buscar localização GPS. Tente novamente.';
+        setError(msg);
+        setBaseGpsLoading(false);
+      },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+    );
+  };
 
   const refreshSessionState = async () => {
     try {
@@ -77,8 +190,15 @@ export default function RouteAnalysisView({ externalMode = null, onModeChange = 
           setSessionId(data.session_id);
           if (data.session_name) setSessionName(data.session_name);
           if (data.num_deliverers) setNumDeliverers(data.num_deliverers);
-          if (data.base_lat) setBaseLat(data.base_lat);
-          if (data.base_lng) setBaseLng(data.base_lng);
+          if (isValidCoordPair(data.base_lat, data.base_lng)) {
+            const sLat = Number(data.base_lat);
+            const sLng = Number(data.base_lng);
+            setBaseLat(sLat);
+            setBaseLng(sLng);
+            setBaseLatInput(String(sLat));
+            setBaseLngInput(String(sLng));
+            if (data.base_address) setBaseAddress(data.base_address);
+          }
           if (data.routes && data.routes.length > 0) {
             setRoutes(data.routes);
             setAssignments(data.assignments || {});
@@ -104,6 +224,40 @@ export default function RouteAnalysisView({ externalMode = null, onModeChange = 
     // 2. Restaurar Estado da Sessão (Cross-Device)
     refreshSessionState();
   }, []);
+
+  const loadSessionPackages = async (targetSessionId = sessionId) => {
+    if (!targetSessionId) return;
+    setLoadingPackages(true);
+    try {
+      const res = await fetchWithAuth(`/api/romaneio/session/${targetSessionId}/packages`);
+      if (res.ok) {
+        const data = await res.json();
+        setSessionPackages(data.packages || []);
+      }
+    } catch (e) {
+      console.error('Erro ao listar pacotes:', e);
+    } finally {
+      setLoadingPackages(false);
+    }
+  };
+
+  const handleRemoveSessionPackage = async (packageId) => {
+    if (!sessionId || !packageId) return;
+    try {
+      const res = await fetchWithAuth('/api/romaneio/remove-packages', {
+        method: 'POST',
+        body: JSON.stringify({ session_id: sessionId, package_ids: [String(packageId)] }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Falha ao excluir pacote');
+      }
+      setSessionPackages((prev) => prev.filter((p) => String(p.package_id) !== String(packageId)));
+      await refreshSessionState();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
 
   const handleRenameSession = async (customName) => {
     const targetName = (customName ?? sessionName).trim();
@@ -260,6 +414,8 @@ export default function RouteAnalysisView({ externalMode = null, onModeChange = 
     const formData = new FormData();
     if (file) formData.append('file', file);
     if (importAddressesText.trim()) formData.append('manual_addresses', importAddressesText.trim());
+    // Importação principal cria sempre uma sessão limpa (nunca herda sessão cancelada)
+    formData.append('new_session', 'true');
 
     try {
       const res = await fetchWithAuth('/api/romaneio/import', {
@@ -274,9 +430,8 @@ export default function RouteAnalysisView({ externalMode = null, onModeChange = 
 
       const data = await res.json();
       
-      // Atualizar estados imediatamente
+      // Atualizar estados imediatamente (mantém o usuário no modo atual: Manual ou Automático)
       setHasRomaneio(true);
-      setRoteirizadorMode('automatic');
       if (data.session_id) setSessionId(data.session_id);
       
       // Mostrar feedback imediato com dados do response
@@ -291,6 +446,7 @@ export default function RouteAnalysisView({ externalMode = null, onModeChange = 
         }]
       });
       if (data.session_name) setSessionName(data.session_name);
+      setSuspiciousPins(Array.isArray(data.suspicious_pins) ? data.suspicious_pins : []);
       
       // Limpar arquivo
       setFile(null);
@@ -315,6 +471,7 @@ export default function RouteAnalysisView({ externalMode = null, onModeChange = 
     const formData = new FormData();
     if (file) formData.append('file', file);
     if (importAddressesText.trim()) formData.append('manual_addresses', importAddressesText.trim());
+    if (sessionId) formData.append('session_id', String(sessionId));
 
     try {
       const res = await fetchWithAuth('/api/romaneio/import', {
@@ -345,6 +502,9 @@ export default function RouteAnalysisView({ externalMode = null, onModeChange = 
           }
         ]
       }));
+      if (Array.isArray(data.suspicious_pins) && data.suspicious_pins.length > 0) {
+        setSuspiciousPins(prev => [...prev, ...data.suspicious_pins]);
+      }
       
       setFile(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -401,14 +561,27 @@ export default function RouteAnalysisView({ externalMode = null, onModeChange = 
       }
 
       // Chamar endpoint de divisão de rotas (sem exigir valor financeiro antecipado)
+      const parsedLat = Number(baseLatInput);
+      const parsedLng = Number(baseLngInput);
+      const effectiveLat = isValidCoordPair(parsedLat, parsedLng) ? parsedLat : baseLat;
+      const effectiveLng = isValidCoordPair(parsedLat, parsedLng) ? parsedLng : baseLng;
+
+      if (isValidCoordPair(effectiveLat, effectiveLng)) {
+        await updateBaseLocation(effectiveLat, effectiveLng, baseAddress, { persist: true });
+      }
+
       const res = await fetchWithAuth('/api/routes/divide-and-assign', {
         method: 'POST',
         body: JSON.stringify({ 
           session_id: sessionId,
           num_deliverers: Number(numDeliverers) || 1,
+          vehicle: autoVehicle,
+          strategy: autoStrategy,
+          balance_mode: autoStrategy === 'loop' ? loopBalanceMode : 'equal',
           deliverer_ids: [],
-          base_lat: baseLat,
-          base_lng: baseLng
+          base_lat: effectiveLat,
+          base_lng: effectiveLng,
+          base_address: baseAddress || ''
         })
       });
 
@@ -470,56 +643,37 @@ export default function RouteAnalysisView({ externalMode = null, onModeChange = 
   };
 
   const handleCancelSession = async () => {
-    // Se já existirem rotas geradas e/ou atribuídas, NÃO limpar a sessão completamente
-    // — ao invés disso apenas libera a aba Análise para permitir novo romaneio.
     const hasRoutes = routes && routes.length > 0;
-    const hasAssignments = assignments && Object.keys(assignments).length > 0;
-
-    if (hasRoutes || hasAssignments) {
-      if (!confirm('🟡 Existem rotas/atribuições geradas. Deseja LIBERAR a aba Análise (recomendado) em vez de apagar tudo?\n\nOK = Liberar Análise • Cancel = Apagar tudo')) return;
-
-      setLoading(true);
-      try {
-        // Chama endpoint que apenas desassocia a sessão do foco (mantém ativa para mapa/separação)
-        const res = await fetchWithAuth(`/api/session/${sessionId}/release`, { method: 'POST' });
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err.detail || 'Falha ao liberar sessão');
-        }
-
-        // Atualiza estado local: libera a tela de Análise sem apagar a sessão
-        setHasRomaneio(false);
-        setSessionId(null);
-        setImportAnalysis(null);
-        setRoutes([]);
-        setAssignments({});
-        setImportRouteValue('');
-        setFile(null);
-        setRoteirizadorMode('creative');
-      } catch (err) {
-        setError('Erro ao liberar: ' + err.message);
-      } finally {
-        setLoading(false);
-      }
-
-      return;
-    }
-
-    // Caso não haja rotas/atribuições, manter comportamento antigo: limpar import
-    if (!confirm('🛑 Tem certeza? Isso apagará todos os romaneios e rotas atuais.')) return;
+    const msg = hasRoutes
+      ? '🛑 Tem certeza que deseja CANCELAR e apagar esta sessão (romaneio e rotas inacabadas)?\n\nEla será removida permanentemente para você importar um novo romaneio do zero.'
+      : '🛑 Tem certeza? Isso apagará o romaneio atual para você começar uma nova sessão limpa.';
+    if (!confirm(msg)) return;
 
     setLoading(true);
+    setError(null);
     try {
-      await fetchWithAuth('/api/session/cancel-import', { method: 'POST' });
-      // Reset local state
+      if (sessionId) {
+        const res = await fetchWithAuth(`/api/session/${sessionId}?force=true`, { method: 'DELETE' });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || 'Falha ao cancelar sessão');
+        }
+      } else {
+        await fetchWithAuth('/api/session/cancel-import', { method: 'POST' });
+      }
+      // Limpa todo o estado local
       setHasRomaneio(false);
       setSessionId(null);
+      setSessionName('');
       setImportAnalysis(null);
+      setSuspiciousPins([]);
       setRoutes([]);
       setAssignments({});
       setImportRouteValue('');
+      setImportAddressesText('');
       setFile(null);
-      setRoteirizadorMode('creative'); // Volta por padrão
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      setRoteirizadorMode('creative');
     } catch (err) {
       setError('Erro ao cancelar: ' + err.message);
     } finally {
@@ -601,6 +755,33 @@ export default function RouteAnalysisView({ externalMode = null, onModeChange = 
     const delivered = routes.reduce((acc, r) => acc + (r.delivered_count || 0), 0);
     const failed = routes.reduce((acc, r) => acc + (r.failed_count || 0), 0);
     return { total, delivered, failed, subroutesCount: routes.length };
+  };
+
+  const handleChangeSubrouteVehicle = async (routeId, nextVehicle) => {
+    if (!sessionId || !routeId) return;
+    setChangingVehicleRouteId(routeId);
+    setError(null);
+    try {
+      const res = await fetchWithAuth(`/api/routes/${sessionId}/${routeId}/vehicle`, {
+        method: 'POST',
+        body: JSON.stringify({ vehicle: nextVehicle }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Falha ao trocar veículo da subrota');
+      }
+      const data = await res.json();
+      if (data?.route) {
+        setRoutes((prev) =>
+          prev.map((r) => ((r.route_id || r.id) === routeId ? { ...r, ...data.route } : r))
+        );
+      }
+      await refreshSessionState();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setChangingVehicleRouteId(null);
+    }
   };
 
   // Se o Admin abriu uma subrota para executar diretamente (estilo Rota Rápida)
@@ -730,23 +911,56 @@ export default function RouteAnalysisView({ externalMode = null, onModeChange = 
       {roteirizadorMode === 'creative' && (
         <div className="space-y-4">
           {!hasRomaneio ? (
-            <div className="bg-white dark:bg-[#1E293B] p-8 rounded-xl border border-gray-200 dark:border-[#334155] text-center shadow-sm">
-              <Sparkles className="mx-auto text-emerald-500 mb-4" size={48} />
-              <h3 className="font-bold text-xl text-gray-800 dark:text-white mb-2">Bem-vindo ao Modo Criativo</h3>
-              <p className="text-gray-600 dark:text-gray-400 mb-6">
-                Para começar a criar suas rotas manualmente com filtros inteligentes e mapa interativo, primeiro importe um romaneio.
-              </p>
-              <button 
-                onClick={() => setRoteirizadorMode('automatic')}
-                className="btn-primary"
+            <div className="bg-white dark:bg-[#1E293B] p-5 sm:p-8 rounded-2xl border border-gray-200 dark:border-[#334155] text-center shadow-sm space-y-4">
+              <Sparkles className="mx-auto text-emerald-500" size={42} />
+              <div>
+                <h3 className="font-black text-xl text-gray-800 dark:text-white mb-1">Quebrador Manual de Rotas</h3>
+                <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-400">
+                  Importe seu romaneio (Excel Shopee, CSV ou PDF) para dividir os pacotes no mapa com laço, raio e filtros.
+                </p>
+              </div>
+
+              <div
+                onClick={() => fileInputRef.current?.click()}
+                className="border-2 border-dashed border-emerald-400/60 dark:border-emerald-500/40 rounded-2xl p-6 text-center cursor-pointer hover:bg-emerald-50/40 dark:hover:bg-emerald-900/10 transition-colors"
               >
-                Ir para Importação
+                <input
+                  type="file"
+                  ref={fileInputRef}
+                  onChange={handleFileChange}
+                  accept=".xlsx,.xls,.csv,.pdf"
+                  className="hidden"
+                />
+                <FileUp size={36} className="mx-auto text-emerald-500 mb-2" />
+                {file ? (
+                  <div>
+                    <p className="font-bold text-emerald-600 text-base">{file.name}</p>
+                    <p className="text-xs text-gray-500">{(file.size / 1024).toFixed(1)} KB</p>
+                  </div>
+                ) : (
+                  <div>
+                    <p className="font-bold text-gray-700 dark:text-gray-200 text-sm sm:text-base">
+                      Toque para escolher o Romaneio
+                    </p>
+                    <p className="text-xs text-gray-500">Suporta .xlsx, .xls, .csv e .pdf</p>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleImport}
+                disabled={loading || (!file && !importAddressesText.trim())}
+                className="w-full py-3.5 rounded-xl bg-[#10B981] hover:bg-[#059669] disabled:opacity-40 text-[#0F172A] font-black text-sm flex items-center justify-center gap-2 shadow-lg"
+              >
+                <FileUp size={18} />
+                {loading ? 'Importando e abrindo mapa...' : 'Importar Romaneio e Abrir Mapa'}
               </button>
             </div>
           ) : (
             <CreativeMode 
               sessionId={sessionId} 
-              sessionBase={{lat: baseLat, lng: baseLng}}
+              sessionBase={{lat: baseLat, lng: baseLng, address: baseAddress}}
               initialBlank={editorInitialBlank}
               onSaved={async () => {
                 setRoteirizadorMode('automatic');
@@ -900,6 +1114,73 @@ export default function RouteAnalysisView({ externalMode = null, onModeChange = 
               >
                 ● Cancelar Sessão (Limpar tudo)
               </button>
+
+              {/* Revisar / Excluir Pacotes do Romaneio antes da quebra */}
+              <div className="bg-white dark:bg-[#1E293B] rounded-xl border border-gray-200 dark:border-[#334155] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !showPackagesReview;
+                    setShowPackagesReview(next);
+                    if (next) loadSessionPackages();
+                  }}
+                  className="w-full px-4 py-3 flex items-center justify-between text-sm font-bold text-gray-800 dark:text-gray-100 hover:bg-gray-50 dark:hover:bg-[#0F172A]/40"
+                >
+                  <span className="flex items-center gap-2">
+                    <Package size={16} className="text-amber-500" />
+                    Revisar / Excluir Endereços do Romaneio ({sessionPackages.length || importAnalysis?.romaneios?.reduce((a, r) => a + (r.package_count || 0), 0) || 'ver'})
+                  </span>
+                  {showPackagesReview ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                </button>
+
+                {showPackagesReview && (
+                  <div className="p-3 border-t border-gray-200 dark:border-[#334155] space-y-2.5">
+                    <div className="relative">
+                      <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                      <input
+                        type="text"
+                        value={packagesSearch}
+                        onChange={(e) => setPackagesSearch(e.target.value)}
+                        placeholder="Filtrar endereço, bairro ou código para excluir..."
+                        className="input-premium !pl-9 text-xs"
+                      />
+                    </div>
+                    {loadingPackages ? (
+                      <p className="text-xs text-gray-500 py-3 text-center">Carregando endereços...</p>
+                    ) : (
+                      <div className="max-h-60 overflow-y-auto space-y-1.5">
+                        {sessionPackages
+                          .filter((p) => {
+                            const q = packagesSearch.trim().toLowerCase();
+                            if (!q) return true;
+                            return `${p.address} ${p.bairro} ${p.package_id}`.toLowerCase().includes(q);
+                          })
+                          .map((p) => (
+                            <div
+                              key={p.package_id}
+                              className="flex items-center justify-between gap-2 p-2 rounded-lg bg-gray-50 dark:bg-[#0F172A]/60 border border-gray-100 dark:border-[#334155]"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-bold text-gray-800 dark:text-gray-100 truncate">{p.address}</p>
+                                <p className="text-[10px] text-gray-500 truncate">
+                                  {p.bairro ? `${p.bairro} • ` : ''}{p.package_id}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveSessionPackage(p.package_id)}
+                                className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-100 dark:hover:bg-rose-900/30 flex-shrink-0"
+                                title="Excluir pacote do romaneio"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -973,63 +1254,157 @@ export default function RouteAnalysisView({ externalMode = null, onModeChange = 
             </div>
           )}
 
+          {/* Alerta de Pinos Suspeitos detectados na importação */}
+          {suspiciousPins.length > 0 && (
+            <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700 rounded-xl p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-bold text-amber-800 dark:text-amber-200">
+                  ⚠️ {suspiciousPins.length} pino(s) com coordenada suspeita detectado(s) no romaneio
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setSuspiciousPins([])}
+                  className="text-xs font-bold text-amber-700 dark:text-amber-300 hover:underline"
+                >
+                  Dispensar
+                </button>
+              </div>
+              <ul className="space-y-1 text-xs text-amber-900 dark:text-amber-100">
+                {suspiciousPins.slice(0, 6).map((pin, idx) => (
+                  <li key={`${pin.package_id || idx}-${idx}`} className="flex flex-wrap gap-x-2">
+                    <span className="font-bold">{pin.address}</span>
+                    <span className="opacity-80">— {pin.reason}</span>
+                  </li>
+                ))}
+                {suspiciousPins.length > 6 && (
+                  <li className="italic opacity-75">
+                    ... e mais {suspiciousPins.length - 6} pino(s) suspeito(s).
+                  </li>
+                )}
+              </ul>
+            </div>
+          )}
+
           {/* Configuração da Base + Otimize Section */}
           {hasRomaneio && (
             <div className={`bg-white dark:bg-[#1E293B] rounded-xl border border-gray-200 dark:border-[#334155] ${responsive.isDesktop ? 'p-6' : 'p-4'} space-y-4`}>
               
               {/* Localização da Base */}
-              <div className="bg-orange-50 dark:bg-orange-900/20 rounded-lg p-4 border border-orange-200 dark:border-orange-800">
-                <label className="block text-sm font-bold text-orange-700 dark:text-orange-300 mb-2">
-                  🏠 Localização da Base (ponto de partida das rotas)
-                </label>
-                <div className="grid gap-3 md:grid-cols-3">
+              <div className="bg-orange-50 dark:bg-orange-900/20 rounded-lg p-4 border border-orange-200 dark:border-orange-800 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-sm font-bold text-orange-700 dark:text-orange-300">
+                    🏠 Localização da Base (ponto de partida das rotas)
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={handleUseCurrentBaseLocation}
+                      disabled={baseGpsLoading}
+                      className="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white flex items-center gap-1.5 shadow-sm transition-all active:scale-95"
+                    >
+                      {baseGpsLoading ? (
+                        <Loader2 size={14} className="animate-spin" />
+                      ) : (
+                        <Crosshair size={14} />
+                      )}
+                      {baseGpsLoading ? 'Obtendo GPS...' : 'Usar minha localização atual'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowBaseMap(!showBaseMap)}
+                      className="px-3 py-1.5 rounded-lg text-xs font-bold bg-white dark:bg-[#1E293B] text-orange-700 dark:text-orange-300 border border-orange-300 dark:border-orange-700 hover:bg-orange-100/60 dark:hover:bg-orange-900/30 flex items-center gap-1.5 transition-all"
+                    >
+                      <MapPin size={14} /> {showBaseMap ? 'Ocultar Mapa' : 'Selecionar no Mapa'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid gap-3 md:grid-cols-2">
                   <div>
-                    <input
-                      type="text"
-                      placeholder="Endereço da base (opcional)"
+                    <label className="text-xs text-gray-500 dark:text-gray-400 mb-1 block">
+                      Endereço da base (busca automática)
+                    </label>
+                    <AddressAutocompleteInput
                       value={baseAddress}
-                      onChange={(e) => setBaseAddress(e.target.value)}
-                      className="input-premium text-sm"
+                      onChange={(val) => setBaseAddress(val)}
+                      onSelectSuggestion={(item) => {
+                        if (item && isValidCoordPair(item.lat, item.lng)) {
+                          updateBaseLocation(item.lat, item.lng, item.address || '', { persist: true });
+                          setBaseStatusMsg(`📍 Base definida: ${item.address}`);
+                        }
+                      }}
+                      biasCoords={isValidCoordPair(baseLat, baseLng) ? { lat: baseLat, lng: baseLng } : null}
+                      placeholder="Digite o endereço da base..."
                     />
                   </div>
                   <div className="flex gap-2">
                     <div className="flex-1">
-                      <label className="text-xs text-gray-500">Latitude</label>
+                      <label className="text-xs text-gray-500 dark:text-gray-400 mb-1 block">Latitude</label>
                       <input
                         type="number"
                         step="0.0001"
-                        value={baseLat}
-                        onChange={(e) => setBaseLat(parseFloat(e.target.value))}
+                        value={baseLatInput}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setBaseLatInput(raw);
+                          const n = parseFloat(raw);
+                          if (isValidCoordPair(n, baseLng)) {
+                            setBaseLat(n);
+                          }
+                        }}
+                        onBlur={() => {
+                          const n = parseFloat(baseLatInput);
+                          if (isValidCoordPair(n, baseLng)) {
+                            updateBaseLocation(n, baseLng, baseAddress, { persist: true });
+                          } else {
+                            setBaseLatInput(String(baseLat));
+                          }
+                        }}
                         className="input-premium text-sm"
                       />
                     </div>
                     <div className="flex-1">
-                      <label className="text-xs text-gray-500">Longitude</label>
+                      <label className="text-xs text-gray-500 dark:text-gray-400 mb-1 block">Longitude</label>
                       <input
                         type="number"
                         step="0.0001"
-                        value={baseLng}
-                        onChange={(e) => setBaseLng(parseFloat(e.target.value))}
+                        value={baseLngInput}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setBaseLngInput(raw);
+                          const n = parseFloat(raw);
+                          if (isValidCoordPair(baseLat, n)) {
+                            setBaseLng(n);
+                          }
+                        }}
+                        onBlur={() => {
+                          const n = parseFloat(baseLngInput);
+                          if (isValidCoordPair(baseLat, n)) {
+                            updateBaseLocation(baseLat, n, baseAddress, { persist: true });
+                          } else {
+                            setBaseLngInput(String(baseLng));
+                          }
+                        }}
                         className="input-premium text-sm"
                       />
                     </div>
                   </div>
-                  <button
-                    onClick={() => setShowBaseMap(!showBaseMap)}
-                    className="btn-secondary text-sm flex items-center justify-center gap-1"
-                  >
-                    <MapPin size={16} /> {showBaseMap ? 'Ocultar Mapa' : 'Selecionar no Mapa'}
-                  </button>
                 </div>
+
+                {baseStatusMsg && (
+                  <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                    {baseStatusMsg}
+                  </p>
+                )}
                 
                 {showBaseMap && (
-                  <div className="mt-3">
+                  <div className="mt-2">
                     <BaseLocationSelector
                       lat={baseLat}
                       lng={baseLng}
                       onLocationChange={(lat, lng) => {
-                        setBaseLat(lat);
-                        setBaseLng(lng);
+                        updateBaseLocation(lat, lng, `Ponto no mapa (${lat.toFixed(5)}, ${lng.toFixed(5)})`, { persist: true });
+                        setBaseStatusMsg(`📍 Base ajustada no mapa (${lat.toFixed(5)}, ${lng.toFixed(5)})`);
                       }}
                       height="256px"
                     />
@@ -1037,30 +1412,128 @@ export default function RouteAnalysisView({ externalMode = null, onModeChange = 
                 )}
               </div>
               
-              {/* Quantidade de Entregadores */}
-              <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-2">
-                📍 Quantos Entregadores para dividir?
-              </label>
-              <div className={`flex gap-3 ${responsive.isDesktop ? 'flex-row items-center' : 'flex-col'}`}>
-                <div className="relative flex-1">
-                   <Users className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={20}/>
-                   <input
-                    type="number"
-                    min="1"
-                    max="10"
-                    value={numDeliverers}
-                    onChange={(e) => setNumDeliverers(e.target.value)}
-                    className="input-premium !pl-10"
-                  />
+              {/* Quantidade de Entregadores + Veículo Padrão */}
+              <div className="grid gap-3 md:grid-cols-2">
+                {autoStrategy === 'street' ? (
+                  <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 flex items-center gap-2.5">
+                    <span className="text-lg">🛣️</span>
+                    <div>
+                      <p className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
+                        Subrotas automáticas por rua
+                      </p>
+                      <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
+                        Cria automaticamente 1 subrota para cada rua única do romaneio.
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-2">
+                      📍 Quantos Entregadores / Subrotas?
+                    </label>
+                    <div className="relative">
+                      <Users className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={20}/>
+                      <input
+                        type="number"
+                        min="1"
+                        max="10"
+                        value={numDeliverers}
+                        onChange={(e) => setNumDeliverers(e.target.value)}
+                        className="input-premium !pl-10"
+                      />
+                    </div>
+                  </div>
+                )}
+                <div>
+                  <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-2">
+                    🚲 Veículo Padrão da Quebra
+                  </label>
+                  <div className="grid grid-cols-2 gap-2 bg-slate-100 dark:bg-[#0F172A] p-1 rounded-xl border border-slate-200 dark:border-[#334155]">
+                    <button
+                      type="button"
+                      onClick={() => setAutoVehicle('bike')}
+                      className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                        autoVehicle === 'bike'
+                          ? 'bg-[#10B981] text-[#0F172A] shadow-sm'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <Bike size={15} /> Bike (contramão)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAutoVehicle('car')}
+                      className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                        autoVehicle === 'car'
+                          ? 'bg-[#10B981] text-[#0F172A] shadow-sm'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <Car size={15} /> Carro
+                    </button>
+                  </div>
                 </div>
-                <button
-                  onClick={handleOptimize}
-                  disabled={loading || !hasRomaneio}
-                  className={`btn-success flex items-center justify-center gap-2 ${responsive.isDesktop ? '' : 'w-full'}`}
-                >
-                  {loading ? 'Processando...' : '🚀 Otimizar Rotas'}
-                </button>
               </div>
+              <div>
+                <label className="block text-sm font-bold text-gray-700 dark:text-gray-300 mb-2">
+                  🧭 Estratégia de Quebra Automática
+                </label>
+                <div className="grid grid-cols-2 gap-2 bg-slate-100 dark:bg-[#0F172A] p-1 rounded-xl border border-slate-200 dark:border-[#334155]">
+                  {[
+                    { id: 'loop', label: 'Laço Perfeito', desc: 'Zigue-zague por rua + volta à base' },
+                    { id: 'street', label: 'Por Rua', desc: '1 subrota por rua' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setAutoStrategy(opt.id)}
+                      className={`py-2 px-2 rounded-lg text-center transition-all ${
+                        autoStrategy === opt.id
+                          ? 'bg-[#10B981] text-[#0F172A] shadow-sm'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">{opt.label}</div>
+                      <div className={`text-[10px] leading-tight mt-0.5 ${autoStrategy === opt.id ? 'text-[#0F172A]/80 font-semibold' : 'text-slate-400'}`}>
+                        {opt.desc}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+                {autoStrategy === 'loop' && (
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 dark:bg-[#0F172A]/70 border border-slate-200 dark:border-[#334155] px-3 py-2">
+                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      ⚖️ Balanceamento do Laço:
+                    </span>
+                    <div className="flex gap-1.5">
+                      {[
+                        { id: 'equal', label: 'Igual por rota' },
+                        { id: 'lighter_far', label: 'Distante + leve' },
+                      ].map((bm) => (
+                        <button
+                          key={bm.id}
+                          type="button"
+                          onClick={() => setLoopBalanceMode(bm.id)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
+                            loopBalanceMode === bm.id
+                              ? 'bg-[#10B981] text-[#0F172A] shadow-sm'
+                              : 'bg-white dark:bg-[#1E293B] text-slate-500 dark:text-slate-300 border border-slate-200 dark:border-[#334155]'
+                          }`}
+                        >
+                          {bm.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+              <button
+                onClick={handleOptimize}
+                disabled={loading || !hasRomaneio}
+                className="w-full btn-success flex items-center justify-center gap-2 py-3.5"
+              >
+                {loading ? 'Processando...' : '🚀 Otimizar Subrotas'}
+              </button>
             </div>
           )}
 
@@ -1131,12 +1604,47 @@ export default function RouteAnalysisView({ externalMode = null, onModeChange = 
                             )}
                           </p>
                           <p className="text-sm text-gray-500">
-                            {total} pacotes • {done}/{total} finalizados ({pct}%)
+                            {route.unique_stops_count ? `${route.unique_stops_count} paradas • ` : ''}{total} pacotes • {done}/{total} finalizados ({pct}%)
                           </p>
+                          {(route.distance_km > 0 || route.estimated_duration_min) && (
+                            <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums">
+                              {route.vehicle === 'car' ? '🚗 Carro' : '🚲 Bike'} • {Number(route.distance_km || 0).toFixed(1)} km
+                              {route.estimated_duration_min ? ` • ~${Math.round(route.estimated_duration_min)} min` : ''}
+                            </p>
+                          )}
                         </div>
                       </div>
-                      <div className="bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 px-3 py-1 rounded-full text-xs font-bold">
-                        {route.percentage_load ? `${route.percentage_load}% volume` : 'Auto'}
+                      <div className="flex flex-col items-end gap-1">
+                        <div className="bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 px-3 py-1 rounded-full text-xs font-bold">
+                          {route.percentage_load ? `${route.percentage_load}% volume` : 'Auto'}
+                        </div>
+                        {/* Troca rápida de veículo por subrota */}
+                        <div className="flex bg-slate-100 dark:bg-[#0F172A] p-0.5 rounded-lg border border-slate-200 dark:border-[#334155]">
+                          <button
+                            type="button"
+                            disabled={changingVehicleRouteId === (route.route_id || route.id)}
+                            onClick={() => handleChangeSubrouteVehicle(route.route_id || route.id, 'bike')}
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold flex items-center gap-1 ${
+                              (route.vehicle || 'bike') === 'bike'
+                                ? 'bg-[#10B981] text-[#0F172A]'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            <Bike size={11} /> Bike
+                          </button>
+                          <button
+                            type="button"
+                            disabled={changingVehicleRouteId === (route.route_id || route.id)}
+                            onClick={() => handleChangeSubrouteVehicle(route.route_id || route.id, 'car')}
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold flex items-center gap-1 ${
+                              route.vehicle === 'car'
+                                ? 'bg-[#10B981] text-[#0F172A]'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            <Car size={11} /> Carro
+                          </button>
+                        </div>
                       </div>
                     </div>
 
@@ -1163,19 +1671,30 @@ export default function RouteAnalysisView({ externalMode = null, onModeChange = 
                       </div>
                     )}
 
-                    {/* Botão Principal: Executar Subrota Diretamente */}
-                    <button
-                      type="button"
-                      onClick={() => setExecutingRoute({ route, index: idx })}
-                      className={`w-full mb-3 py-3 rounded-xl font-black text-sm flex items-center justify-center gap-2 shadow-md transition-all active:scale-95 ${
-                        isCompleted
-                          ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-200'
-                          : 'bg-blue-600 hover:bg-blue-700 text-white'
-                      }`}
-                    >
-                      <Play size={16} />
-                      {isCompleted ? `Revisar Rota ${idx + 1}` : done > 0 ? `Continuar Rota ${idx + 1}` : `Executar Rota ${idx + 1} agora`}
-                    </button>
+                    {/* Botão Principal: Executar Subrota Diretamente (+ Separação se houver rastreio) */}
+                    <div className={`flex gap-2 mb-3 ${route.has_tracking && onGoToSeparation ? 'flex-col sm:flex-row' : ''}`}>
+                      <button
+                        type="button"
+                        onClick={() => setExecutingRoute({ route, index: idx })}
+                        className={`flex-1 py-3 rounded-xl font-black text-sm flex items-center justify-center gap-2 shadow-md transition-all active:scale-95 ${
+                          isCompleted
+                            ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-200'
+                            : 'bg-blue-600 hover:bg-blue-700 text-white'
+                        }`}
+                      >
+                        <Play size={16} />
+                        {isCompleted ? `Revisar Rota ${idx + 1}` : done > 0 ? `Continuar Rota ${idx + 1}` : `Executar Rota ${idx + 1} agora`}
+                      </button>
+                      {route.has_tracking && onGoToSeparation && (
+                        <button
+                          type="button"
+                          onClick={onGoToSeparation}
+                          className="px-4 py-3 rounded-xl font-black text-xs sm:text-sm bg-amber-500 hover:bg-amber-600 text-slate-950 flex items-center justify-center gap-1.5 shadow-md active:scale-95"
+                        >
+                          <Package size={16} /> Separar Pacotes
+                        </button>
+                      )}
+                    </div>
 
                     {/* Atribuição Opcional para Equipe */}
                     <div className="pt-2 border-t border-gray-100 dark:border-[#334155]">

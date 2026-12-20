@@ -111,6 +111,7 @@ async def get_map_realtime(session_id: str):
                     all_points.append({
                         "id": getattr(point, "package_id", None) or f"pkg_{romaneio.id}_{idx}",
                         "package_id": getattr(point, "package_id", None) or f"pkg_{romaneio.id}_{idx}",
+                        "tracking_code": getattr(point, "tracking_code", None) or getattr(point, "package_id", None),
                         "address": point.address,
                         "lat": float(lat_val) if has_coords else None,
                         "lng": float(lng_val) if has_coords else None,
@@ -164,6 +165,7 @@ async def get_map_realtime(session_id: str):
                 map_points.append({
                     "id": point.package_id,
                     "package_id": point.package_id,
+                    "tracking_code": getattr(point, "tracking_code", None) or point.package_id,
                     "address": point.address,
                     "lat": point.lat,
                     "lng": point.lng,

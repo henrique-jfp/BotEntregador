@@ -16,6 +16,9 @@ import {
   Users,
   XCircle,
   Zap,
+  Pencil,
+  Check,
+  X,
 } from 'lucide-react'
 import { fetchSafe } from '../api_client'
 
@@ -29,6 +32,9 @@ export default function HistoryView() {
   const [loading, setLoading] = useState(true)
   const [expandedId, setExpandedId] = useState(null)
   const [expandedSubrouteKey, setExpandedSubrouteKey] = useState(null)
+  const [editingKey, setEditingKey] = useState(null)
+  const [editingName, setEditingName] = useState('')
+  const [savingName, setSavingName] = useState(false)
   const [sourceFilter, setSourceFilter] = useState('all') // 'all' | 'rapida' | 'roteirizador'
   const [statusFilter, setStatusFilter] = useState('all') // 'all' | 'completed' | 'active'
   const [searchTerm, setSearchTerm] = useState('')
@@ -52,6 +58,36 @@ export default function HistoryView() {
   useEffect(() => {
     loadHistory()
   }, [])
+
+  const handleStartRename = (e, item, key) => {
+    e.stopPropagation()
+    setEditingKey(key)
+    setEditingName(item.session_name || '')
+  }
+
+  const handleSaveRename = async (e, item) => {
+    e.stopPropagation()
+    const clean = editingName.trim()
+    if (!clean) return
+    setSavingName(true)
+    try {
+      const source = item.source === 'rapida' ? 'rapida' : 'roteirizador'
+      const { ok, json, error } = await fetchSafe(`/history/routes/${source}/${item.id}/rename`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: clean }),
+      })
+      if (!ok) throw new Error(json?.detail || error || 'Falha ao renomear rota')
+      setRoutes((prev) =>
+        prev.map((r) => (r.id === item.id && r.source === item.source ? { ...r, session_name: clean } : r))
+      )
+      setEditingKey(null)
+    } catch (err) {
+      alert(err.message || 'Erro ao salvar novo nome')
+    } finally {
+      setSavingName(false)
+    }
+  }
 
   const handleDelete = async (item, e) => {
     e.stopPropagation()
@@ -216,7 +252,8 @@ export default function HistoryView() {
             const isOpen = expandedId === key
             const delivered = item.statistics?.total_delivered || 0
             const failed = item.statistics?.total_failed || 0
-            const total = item.addresses_count || 0
+            const total = item.total_packages ?? item.addresses_count ?? 0
+            const totalStops = item.total_stops ?? (isRapida ? (item.stops?.length || total) : total)
             const successRate = total > 0 ? Math.round((delivered / total) * 100) : 0
             const failureReasons = item.statistics?.failure_reasons || {}
 
@@ -264,20 +301,66 @@ export default function HistoryView() {
                       )}
                     </div>
 
-                    {/* Nome da rota (+ subrotas agrupadas quando for Roteirizador) */}
-                    <h3 className="font-black text-base text-gray-900 dark:text-white truncate">
-                      {item.session_name}
-                      {!isRapida && item.subroutes?.length > 0 && (
-                        <span className="font-semibold text-xs text-emerald-600 dark:text-emerald-400 ml-1.5">
-                          : {item.subroutes.map((sr) => sr.label).join(', ')}
-                        </span>
-                      )}
-                    </h3>
+                    {/* Nome da rota (+ edição inline + subrotas agrupadas) */}
+                    {editingKey === key ? (
+                      <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="text"
+                          value={editingName}
+                          onChange={(e) => setEditingName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleSaveRename(e, item)
+                            if (e.key === 'Escape') setEditingKey(null)
+                          }}
+                          autoFocus
+                          className="input-premium py-1 px-2.5 text-sm flex-1"
+                        />
+                        <button
+                          type="button"
+                          disabled={savingName}
+                          onClick={(e) => handleSaveRename(e, item)}
+                          className="p-1.5 rounded-lg bg-[#10B981] text-[#0F172A] font-bold"
+                          title="Salvar nome"
+                        >
+                          <Check size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setEditingKey(null)
+                          }}
+                          className="p-1.5 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300"
+                          title="Cancelar"
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <h3 className="font-black text-base text-gray-900 dark:text-white truncate">
+                          {item.session_name}
+                          {!isRapida && item.subroutes?.length > 0 && (
+                            <span className="font-semibold text-xs text-emerald-600 dark:text-emerald-400 ml-1.5">
+                              : {item.subroutes.map((sr) => sr.label).join(', ')}
+                            </span>
+                          )}
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={(e) => handleStartRename(e, item, key)}
+                          className="p-1 rounded-lg text-gray-400 hover:text-[#10B981] hover:bg-emerald-50 dark:hover:bg-emerald-900/20 flex-shrink-0"
+                          title="Editar nome da rota"
+                        >
+                          <Pencil size={13} />
+                        </button>
+                      </div>
+                    )}
 
-                    {/* Métricas compactas */}
+                    {/* Métricas compactas (iguais para Rápida e Roteirizador: pacotes + paradas) */}
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-600 dark:text-gray-300">
                       <span className="inline-flex items-center gap-1 font-semibold">
-                        <Package size={13} className="text-gray-400" /> {total} parada(s)
+                        <Package size={13} className="text-gray-400" /> {total} pct(s) • {totalStops} parada(s)
                       </span>
                       <span className="text-emerald-600 dark:text-emerald-400 font-bold">
                         ✅ {delivered} ({successRate}%)
@@ -357,6 +440,11 @@ export default function HistoryView() {
                             >
                               <span className="truncate text-gray-800 dark:text-gray-200">
                                 <strong>{s.index}.</strong> {s.address}
+                                {(s.packages_count || 1) > 1 && (
+                                  <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                                    {s.packages_count} pcts
+                                  </span>
+                                )}
                               </span>
                               <span className="flex-shrink-0 font-bold">
                                 {s.status === 'delivered' ? (

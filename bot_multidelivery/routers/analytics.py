@@ -5,6 +5,7 @@ Transforma dados brutos de entregas em inteligência de negócio
 """
 import logging
 import math
+import re
 import unicodedata
 from fastapi import APIRouter, HTTPException, Query
 from typing import Dict, List, Any, Optional
@@ -101,10 +102,52 @@ def get_neighborhood_from_coords(
     return best_name if best_dist_km <= 3.5 else "Outros"
 
 
+def _parse_dt(val) -> Optional[datetime]:
+    """Converte string ISO ou datetime para datetime naive."""
+    if isinstance(val, datetime):
+        return val
+    if isinstance(val, str) and val:
+        try:
+            return datetime.fromisoformat(val.replace("Z", "+00:00")).replace(tzinfo=None)
+        except Exception:
+            return None
+    return None
+
+
+def _solo_stop_package_outcomes(st: Dict[str, Any]) -> List[tuple]:
+    """
+    Retorna lista de (status, failure_reason) para cada pacote individual de uma parada.
+    1 código de rastreio = 1 pacote; caso não haja lista de códigos, usa packages_count.
+    """
+    stop_status = st.get("status") or "pending"
+    stop_reason = st.get("failure_reason") or None
+    tracking_codes = st.get("tracking_codes") or []
+    pkg_statuses = st.get("package_statuses") or {}
+
+    if isinstance(tracking_codes, list) and len(tracking_codes) > 0:
+        outcomes = []
+        for code in tracking_codes:
+            entry = pkg_statuses.get(code) if isinstance(pkg_statuses, dict) else None
+            if isinstance(entry, dict):
+                p_st = entry.get("status") or stop_status
+                p_reason = entry.get("failure_reason") or stop_reason
+            elif isinstance(entry, str):
+                p_st = entry or stop_status
+                p_reason = stop_reason
+            else:
+                p_st = stop_status
+                p_reason = stop_reason
+            outcomes.append((p_st, p_reason))
+        return outcomes
+
+    count = max(1, int(st.get("packages_count") or 1))
+    return [(stop_status, stop_reason)] * count
+
+
 def _fetch_solo_deliveries_since(days: int) -> List[Dict[str, Any]]:
     """
-    Extrai entregas/insucessos das Rotas Rápidas (solo_routes) no período,
-    para integrar nativamente ao Cérebro Geográfico e Heatmap.
+    Extrai entregas/insucessos individuais (por pacote) das Rotas Rápidas (solo_routes)
+    no período, para integrar nativamente ao Cérebro Geográfico e Heatmap.
     """
     if not db_manager.is_connected:
         return []
@@ -120,26 +163,29 @@ def _fetch_solo_deliveries_since(days: int) -> List[Dict[str, Any]]:
             for r in rows:
                 vehicle_tag = "Bike" if r.vehicle == "bike" else "Carro"
                 deliverer_label = f"Rota Rápida ({vehicle_tag})"
-                for s in (r.stops or []):
-                    st = s.get("status")
-                    if st not in ("delivered", "failed"):
-                        continue
+                for idx, s in enumerate(r.stops or []):
                     lat = s.get("lat")
                     lng = s.get("lng")
                     if lat is None or lng is None:
                         continue
-                    items.append(
-                        {
-                            "lat": float(lat),
-                            "lng": float(lng),
-                            "status": st,
-                            "address": s.get("address") or "",
-                            "bairro": (s.get("bairro") or "").strip(),
-                            "deliverer_name": deliverer_label,
-                            "failure_reason": s.get("failure_reason") or None,
-                            "created_at": r.created_at,
-                        }
-                    )
+                    stop_key = f"solo:{r.id}:{idx}"
+                    for p_st, p_reason in _solo_stop_package_outcomes(s):
+                        if p_st not in ("delivered", "failed", "returned"):
+                            continue
+                        norm_st = "failed" if p_st == "returned" else p_st
+                        items.append(
+                            {
+                                "lat": float(lat),
+                                "lng": float(lng),
+                                "status": norm_st,
+                                "address": s.get("address") or "",
+                                "bairro": (s.get("bairro") or "").strip(),
+                                "deliverer_name": deliverer_label,
+                                "failure_reason": p_reason,
+                                "created_at": r.created_at,
+                                "stop_key": stop_key,
+                            }
+                        )
     except Exception as e:
         logger.warning(f"⚠️ Erro ao ler solo_routes para analytics: {e}")
     return items
@@ -222,30 +268,10 @@ async def get_heatmap_data(days: int = 7):
         if not db_manager.is_connected:
             raise HTTPException(status_code=503, detail="Banco de dados indisponível")
         
-        # Período de análise
-        start_date = (datetime.now() - timedelta(days=days)).strftime('%Y-%m-%d')
+        # Período de análise (mesma janela usada na aba Análises)
+        cutoff = datetime.now() - timedelta(days=days)
         
-        # ==== 1. BUSCAR TODAS AS ENTREGAS DO PERÍODO ====
-        query = text("""
-            SELECT 
-                p.lat AS delivery_lat,
-                p.lng AS delivery_lng,
-                p.status AS status,
-                d.name AS deliverer_name,
-                p.delivered_at AS delivered_at,
-                p.notes AS failure_reason,
-                p.created_at AS created_at
-            FROM packages p
-            LEFT JOIN deliverers d ON p.assigned_to_telegram_id = d.telegram_id
-            WHERE p.lat IS NOT NULL 
-              AND p.lng IS NOT NULL
-              AND DATE(COALESCE(p.delivered_at, p.created_at)) >= :start_date
-        """)
-        
-        with db_manager.get_session() as session:
-            deliveries = session.execute(query, {"start_date": start_date}).fetchall()
-        
-        # ==== 2. AGRUPAR POR BAIRRO ====
+        # ==== 2. AGRUPAR POR BAIRRO, COORDENADA E RUA ====
         neighborhood_data = defaultdict(lambda: {
             'total': 0,
             'success': 0,
@@ -255,57 +281,133 @@ async def get_heatmap_data(days: int = 7):
             'avg_time': [],
             'coords': []
         })
-        
-        failure_points = []  # Para heatmap de problemas
-        
-        for delivery in deliveries:
-            lat, lng, status, deliverer_name, delivered_at, failure_reason, created_at = delivery
-            
-            # Identificar bairro
-            neighborhood = get_neighborhood_from_coords(lat, lng)
-            
-            # Acumular métricas
-            neighborhood_data[neighborhood]['total'] += 1
-            neighborhood_data[neighborhood]['coords'].append([lat, lng])
-            
-            if status == 'delivered':
-                neighborhood_data[neighborhood]['success'] += 1
-            else:
-                neighborhood_data[neighborhood]['failures'] += 1
-                failure_points.append({
-                    'lat': lat,
-                    'lng': lng,
-                    'intensity': 0.8,
-                    'reason': failure_reason or 'Não especificado'
-                })
-                neighborhood_data[neighborhood]['failure_reasons'][failure_reason or 'Não especificado'] += 1
-            
-            # Rastrear entregadores
-            if deliverer_name:
-                neighborhood_data[neighborhood]['deliverers'][deliverer_name] += 1
 
-        # Integrar entregas concluídas das Rotas Rápidas (Solo) no Cérebro Geográfico / Heatmap
-        for item in _fetch_solo_deliveries_since(days):
-            lat, lng = item["lat"], item["lng"]
+        coord_buckets: Dict[str, Dict] = {}
+        street_buckets: Dict[str, Dict] = {}
+        stop_keys: set = set()
+
+        def _extract_street_label(addr: str) -> str:
+            if not addr:
+                return ""
+            head = addr.split(",")[0].split(" - ")[0].strip()
+            head = re.sub(r"\s+\d+.*$", "", head).strip()
+            return head
+
+        def _accumulate_point(lat_val: float, lng_val: float, status_val: str, deliverer_val: Optional[str], reason_val: Optional[str], addr_val: str, explicit_bairro: Optional[str] = None, stop_key: Optional[str] = None):
+            if not lat_val or not lng_val or abs(float(lat_val)) < 0.01 or abs(float(lng_val)) < 0.01:
+                return
+            lat_f, lng_f = float(lat_val), float(lng_val)
+            if stop_key:
+                stop_keys.add(stop_key)
+            else:
+                stop_keys.add(f"coord:{round(lat_f, 5)},{round(lng_f, 5)}")
             neighborhood = get_neighborhood_from_coords(
-                lat, lng, address=item.get("address"), explicit_bairro=item.get("bairro")
+                lat_f, lng_f, address=addr_val, explicit_bairro=explicit_bairro
             )
             neighborhood_data[neighborhood]['total'] += 1
-            neighborhood_data[neighborhood]['coords'].append([lat, lng])
-            if item["status"] == "delivered":
+            neighborhood_data[neighborhood]['coords'].append([lat_f, lng_f])
+
+            is_delivered = (status_val == 'delivered')
+            is_failed = (status_val == 'failed')
+            clean_reason = (reason_val or 'Não especificado').strip() if is_failed else None
+
+            if is_delivered:
                 neighborhood_data[neighborhood]['success'] += 1
-            else:
+            elif is_failed:
                 neighborhood_data[neighborhood]['failures'] += 1
-                reason = item["failure_reason"] or 'Não especificado'
-                failure_points.append({
-                    'lat': lat,
-                    'lng': lng,
-                    'intensity': 0.8,
-                    'reason': reason,
-                })
-                neighborhood_data[neighborhood]['failure_reasons'][reason] += 1
-            if item["deliverer_name"]:
-                neighborhood_data[neighborhood]['deliverers'][item["deliverer_name"]] += 1
+                neighborhood_data[neighborhood]['failure_reasons'][clean_reason] += 1
+
+            if deliverer_val:
+                neighborhood_data[neighborhood]['deliverers'][deliverer_val] += 1
+
+            # Agrupamento espacial (~11m) para bolhas de calor no Leaflet
+            ckey = f"{round(lat_f, 4)},{round(lng_f, 4)}"
+            if ckey not in coord_buckets:
+                coord_buckets[ckey] = {
+                    'lat': lat_f,
+                    'lng': lng_f,
+                    'address': addr_val or f"{lat_f:.5f}, {lng_f:.5f}",
+                    'neighborhood': neighborhood,
+                    'total': 0,
+                    'delivered': 0,
+                    'failed': 0,
+                    'reasons': defaultdict(int),
+                }
+            b = coord_buckets[ckey]
+            b['total'] += 1
+            if is_delivered:
+                b['delivered'] += 1
+            elif is_failed:
+                b['failed'] += 1
+                b['reasons'][clean_reason] += 1
+
+            st_label = _extract_street_label(addr_val)
+            if st_label:
+                st_key = _strip_accents(st_label)
+                if st_key not in street_buckets:
+                    street_buckets[st_key] = {
+                        'street': st_label,
+                        'neighborhood': neighborhood,
+                        'total': 0,
+                        'delivered': 0,
+                        'failed': 0,
+                        'lat': lat_f,
+                        'lng': lng_f,
+                    }
+                sb = street_buckets[st_key]
+                sb['total'] += 1
+                if is_delivered:
+                    sb['delivered'] += 1
+                elif is_failed:
+                    sb['failed'] += 1
+
+        # 1. Sessões de Romaneio (mesma fonte da aba Análises)
+        from bot_multidelivery.session import session_manager
+        for s in session_manager.list_sessions(finalized_only=False):
+            ref_dt = _parse_dt(s.finalized_at) or _parse_dt(s.created_at)
+            if ref_dt is None or ref_dt.replace(tzinfo=None) < cutoff:
+                continue
+            for route in (s.routes or []):
+                deliverer_label = getattr(route, "assigned_to_name", None) or "Romaneio"
+                for pt in (route.optimized_order or []):
+                    st = getattr(pt, "status", "pending") or "pending"
+                    if st not in ("delivered", "failed", "returned"):
+                        continue
+                    norm_st = "failed" if st == "returned" else st
+                    lat = getattr(pt, "lat", None)
+                    lng = getattr(pt, "lng", None)
+                    if not lat or not lng:
+                        continue
+                    addr = getattr(pt, "address", "") or ""
+                    addr_norm = _strip_accents(addr)
+                    s_key = (
+                        f"sess:{s.session_id}:{addr_norm}"
+                        if addr_norm
+                        else f"sess:{s.session_id}:{round(float(lat), 5)},{round(float(lng), 5)}"
+                    )
+                    _accumulate_point(
+                        lat,
+                        lng,
+                        norm_st,
+                        deliverer_label,
+                        getattr(pt, "failure_reason", None),
+                        addr,
+                        explicit_bairro=getattr(pt, "bairro", None),
+                        stop_key=s_key,
+                    )
+
+        # 2. Entregas concluídas das Rotas Rápidas (Solo)
+        for item in _fetch_solo_deliveries_since(days):
+            _accumulate_point(
+                item["lat"],
+                item["lng"],
+                item["status"],
+                item.get("deliverer_name"),
+                item.get("failure_reason"),
+                item.get("address") or "",
+                explicit_bairro=item.get("bairro"),
+                stop_key=item.get("stop_key"),
+            )
         
         # ==== 3. CALCULAR ESTATÍSTICAS POR BAIRRO ====
         neighborhood_stats = []
@@ -337,11 +439,57 @@ async def get_heatmap_data(days: int = 7):
                 'color_intensity': min(total / 50, 1.0)  # Normalizar para cor (max 50 entregas = 100%)
             })
         
+        concentration_points = []
+        failure_points = []
+        for b in coord_buckets.values():
+            total_b = b['total']
+            rate_b = round((b['delivered'] / total_b) * 100, 1) if total_b > 0 else 0.0
+            top_reason = max(b['reasons'].items(), key=lambda x: x[1])[0] if b['reasons'] else None
+            concentration_points.append({
+                'lat': b['lat'],
+                'lng': b['lng'],
+                'address': b['address'],
+                'neighborhood': b['neighborhood'],
+                'total': total_b,
+                'delivered': b['delivered'],
+                'failed': b['failed'],
+                'success_rate': rate_b,
+                'top_reason': top_reason,
+            })
+            if b['failed'] > 0:
+                failure_points.append({
+                    'lat': b['lat'],
+                    'lng': b['lng'],
+                    'address': b['address'],
+                    'neighborhood': b['neighborhood'],
+                    'count': b['failed'],
+                    'total': total_b,
+                    'reason': top_reason or 'Insucesso',
+                })
+
+        concentration_points.sort(key=lambda x: x['total'], reverse=True)
+        failure_points.sort(key=lambda x: x['count'], reverse=True)
+        hot_streets = sorted(street_buckets.values(), key=lambda x: x['total'], reverse=True)[:15]
+
+        total_delivered = sum(b['delivered'] for b in coord_buckets.values())
+        total_failed = sum(b['failed'] for b in coord_buckets.values())
+        resolved_total = total_delivered + total_failed
+        success_rate = round((total_delivered / resolved_total) * 100, 1) if resolved_total > 0 else 0.0
+
         return {
             'neighborhood_stats': sorted(neighborhood_stats, key=lambda x: x['volume'], reverse=True),
-            'failure_heatmap': failure_points[:200],  # Limitar para performance
+            'concentration_points': concentration_points[:400],
+            'failure_heatmap': failure_points[:200],
+            'hot_streets': hot_streets,
+            'problem_addresses': failure_points[:12],
             'period_days': days,
-            'total_deliveries': sum(d['volume'] for d in neighborhood_stats),
+            'total_deliveries': resolved_total,
+            'total_packages': resolved_total,
+            'total_stops': len(stop_keys),
+            'total_delivered': total_delivered,
+            'total_failed': total_failed,
+            'success_rate': success_rate,
+            'unique_locations': len(coord_buckets),
             'generated_at': datetime.now().isoformat()
         }
         
@@ -478,16 +626,6 @@ async def get_operations_analytics(period: str = Query(default="30d")):
     else:
         cutoff = None  # 'all'
 
-    def _parse_dt(val):
-        if isinstance(val, datetime):
-            return val
-        if isinstance(val, str) and val:
-            try:
-                return datetime.fromisoformat(val.replace("Z", "+00:00")).replace(tzinfo=None)
-            except Exception:
-                return None
-        return None
-
     def _in_period(dt):
         if cutoff is None:
             return True
@@ -547,6 +685,7 @@ async def get_operations_analytics(period: str = Query(default="30d")):
     total_routes = 0
     completed_routes = 0
     total_packages = 0
+    total_stops = 0
     delivered_total = 0
     failed_total = 0
     pending_total = 0
@@ -555,8 +694,8 @@ async def get_operations_analytics(period: str = Query(default="30d")):
     routes_with_time = 0
 
     by_source = {
-        "rapida": {"routes": 0, "packages": 0, "delivered": 0, "failed": 0, "revenue": 0.0, "cost": 0.0, "km": 0.0},
-        "roteirizador": {"routes": 0, "packages": 0, "delivered": 0, "failed": 0, "revenue": 0.0, "cost": 0.0, "km": 0.0},
+        "rapida": {"routes": 0, "stops": 0, "packages": 0, "delivered": 0, "failed": 0, "revenue": 0.0, "cost": 0.0, "km": 0.0},
+        "roteirizador": {"routes": 0, "stops": 0, "packages": 0, "delivered": 0, "failed": 0, "revenue": 0.0, "cost": 0.0, "km": 0.0},
     }
 
     daily = defaultdict(lambda: {
@@ -581,8 +720,10 @@ async def get_operations_analytics(period: str = Query(default="30d")):
         s_failed = 0
         s_pending = 0
         s_km = 0.0
+        s_stop_keys: set = set()
 
         for route in (s.routes or []):
+            s_km += float(getattr(route, "distance_km", 0.0) or 0.0)
             for pt in (route.optimized_order or []):
                 st = getattr(pt, "status", "pending") or "pending"
                 if st == "delivered":
@@ -592,6 +733,12 @@ async def get_operations_analytics(period: str = Query(default="30d")):
                     failure_reasons[getattr(pt, "failure_reason", None) or "Não especificado"] += 1
                 else:
                     s_pending += 1
+
+                addr_norm = _strip_accents(getattr(pt, "address", "") or "")
+                if addr_norm:
+                    s_stop_keys.add(addr_norm)
+                elif getattr(pt, "lat", None) and getattr(pt, "lng", None):
+                    s_stop_keys.add(f"{round(float(pt.lat), 5)},{round(float(pt.lng), 5)}")
 
                 if getattr(pt, "lat", None) and getattr(pt, "lng", None):
                     nb = get_neighborhood_from_coords(
@@ -607,6 +754,7 @@ async def get_operations_analytics(period: str = Query(default="30d")):
         if s_total == 0:
             s_total = s.total_packages or 0
             s_pending = s_total
+        s_stops = len(s_stop_keys) if s_stop_keys else s_total
 
         rev = float(getattr(s, "route_value", 0.0) or 0.0)
         cst = float(getattr(s, "cost_value", 0.0) or 0.0)
@@ -617,11 +765,13 @@ async def get_operations_analytics(period: str = Query(default="30d")):
         if s.is_finalized:
             completed_routes += 1
         total_packages += s_total
+        total_stops += s_stops
         delivered_total += s_delivered
         failed_total += s_failed
         pending_total += s_pending
         revenue_total += rev
         cost_total += cst
+        total_km += s_km
 
         # Tempo real da sessão (se criada e finalizada no mesmo dia)
         c_dt = _parse_dt(s.created_at)
@@ -633,11 +783,13 @@ async def get_operations_analytics(period: str = Query(default="30d")):
                 routes_with_time += 1
 
         by_source["roteirizador"]["routes"] += 1
+        by_source["roteirizador"]["stops"] += s_stops
         by_source["roteirizador"]["packages"] += s_total
         by_source["roteirizador"]["delivered"] += s_delivered
         by_source["roteirizador"]["failed"] += s_failed
         by_source["roteirizador"]["revenue"] += rev
         by_source["roteirizador"]["cost"] += cst
+        by_source["roteirizador"]["km"] += s_km
 
         app_label = _detect_app_name(s.session_name or "")
         by_app[app_label]["routes"] += 1
@@ -651,6 +803,7 @@ async def get_operations_analytics(period: str = Query(default="30d")):
         daily[day_key]["failed"] += s_failed
         daily[day_key]["revenue"] += rev
         daily[day_key]["cost"] += cst
+        daily[day_key]["km"] += s_km
 
     # 2. Rotas Rápidas (Modo Solo)
     for r in list_solo_routes(limit=500):
@@ -664,28 +817,36 @@ async def get_operations_analytics(period: str = Query(default="30d")):
         r_failed = 0
         r_pending = 0
         r_total_pkgs = 0
+        r_stops = len(stops)
 
         for st in stops:
-            status = st.get("status") or "pending"
-            pkgs = int(st.get("packages_count") or 1)
+            outcomes = _solo_stop_package_outcomes(st)
+            pkgs = len(outcomes)
             r_total_pkgs += pkgs
-            if status == "delivered":
-                r_delivered += pkgs
-            elif status == "failed":
-                r_failed += pkgs
-                failure_reasons[st.get("failure_reason") or "Não especificado"] += 1
-            else:
-                r_pending += pkgs
-
-            if st.get("lat") and st.get("lng"):
-                nb = get_neighborhood_from_coords(
+            has_nb = bool(st.get("lat") and st.get("lng"))
+            nb = (
+                get_neighborhood_from_coords(
                     st["lat"], st["lng"], address=st.get("address", ""), explicit_bairro=st.get("bairro", "")
                 )
-                neighborhoods[nb]["total"] += pkgs
-                if status == "delivered":
-                    neighborhoods[nb]["delivered"] += pkgs
-                elif status == "failed":
-                    neighborhoods[nb]["failed"] += pkgs
+                if has_nb
+                else None
+            )
+            for p_st, p_reason in outcomes:
+                if p_st == "delivered":
+                    r_delivered += 1
+                    if nb:
+                        neighborhoods[nb]["total"] += 1
+                        neighborhoods[nb]["delivered"] += 1
+                elif p_st in ("failed", "returned"):
+                    r_failed += 1
+                    failure_reasons[p_reason or "Não especificado"] += 1
+                    if nb:
+                        neighborhoods[nb]["total"] += 1
+                        neighborhoods[nb]["failed"] += 1
+                else:
+                    r_pending += 1
+                    if nb:
+                        neighborhoods[nb]["total"] += 1
 
         rev = float(r.get("revenue_value") or 0.0)
         cst = float(r.get("cost_value") or 0.0)
@@ -697,6 +858,7 @@ async def get_operations_analytics(period: str = Query(default="30d")):
         if r.get("status") == "completed":
             completed_routes += 1
         total_packages += r_total_pkgs
+        total_stops += r_stops
         delivered_total += r_delivered
         failed_total += r_failed
         pending_total += r_pending
@@ -710,6 +872,7 @@ async def get_operations_analytics(period: str = Query(default="30d")):
             routes_with_time += 1
 
         by_source["rapida"]["routes"] += 1
+        by_source["rapida"]["stops"] += r_stops
         by_source["rapida"]["packages"] += r_total_pkgs
         by_source["rapida"]["delivered"] += r_delivered
         by_source["rapida"]["failed"] += r_failed
@@ -808,13 +971,14 @@ async def get_operations_analytics(period: str = Query(default="30d")):
         "operations": {
             "total_routes": total_routes,
             "completed_routes": completed_routes,
+            "total_stops": total_stops,
             "total_packages": total_packages,
             "delivered": delivered_total,
             "failed": failed_total,
             "pending": pending_total,
             "success_rate": success_rate,
             "total_km": round(total_km, 1),
-            "avg_km_per_route": round(total_km / by_source["rapida"]["routes"], 1) if by_source["rapida"]["routes"] > 0 else 0.0,
+            "avg_km_per_route": round(total_km / total_routes, 1) if total_routes > 0 else 0.0,
             "total_actual_min": round(total_actual_min, 1),
             "avg_actual_min": round(total_actual_min / routes_with_time, 1) if routes_with_time > 0 else 0.0,
             "packages_per_hour": round(delivered_total / hours_worked, 1) if hours_worked > 0 else 0.0,

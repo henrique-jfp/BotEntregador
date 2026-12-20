@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   Bell,
   BellOff,
@@ -16,6 +17,7 @@ import {
   Mic,
   MicOff,
   Navigation,
+  Package,
   Pencil,
   Play,
   Plus,
@@ -66,17 +68,65 @@ function playBeep(freq = 880, durationMs = 95, delayMs = 0) {
   } catch {}
 }
 
-async function sendSwMessage(msg) {
+async function showStopNotificationDirect(payload) {
   try {
-    if (!('serviceWorker' in navigator)) return false
-    const reg = await navigator.serviceWorker.ready
-    const target = reg?.active || navigator.serviceWorker.controller
-    if (target) {
-      target.postMessage(msg)
-      return true
+    if (typeof window === 'undefined' || !('Notification' in window) || !('serviceWorker' in navigator)) {
+      return { ok: false, reason: 'unsupported' }
     }
+    let perm = Notification.permission
+    if (perm === 'default') {
+      perm = await Notification.requestPermission()
+    }
+    if (perm !== 'granted') {
+      return { ok: false, reason: 'denied' }
+    }
+    const reg = await navigator.serviceWorker.ready
+    if (!reg || typeof reg.showNotification !== 'function') {
+      return { ok: false, reason: 'no_sw' }
+    }
+    const title = `📍 Parada #${payload.stopIndex}/${payload.totalStops || '?'} • Despachaí`
+    const pkgInfo = payload.packagesCount > 1 ? ` (${payload.packagesCount} pcts)` : ''
+    await reg.showNotification(title, {
+      body: `${payload.address || 'Próxima entrega'}${pkgInfo}`,
+      icon: '/despachai-192.png',
+      badge: '/badge-despachai.png',
+      tag: 'despachai-active-stop',
+      renotify: true,
+      requireInteraction: true,
+      vibrate: [60],
+      actions: [
+        { action: 'delivered', title: '✅ Entregue → Waze' },
+        { action: 'open_fail', title: '❌ Insucesso' },
+      ],
+      data: {
+        type: 'active_stop',
+        url: '/',
+        routeId: payload.routeId,
+        stopIndex: payload.stopIndex,
+        totalStops: payload.totalStops,
+        address: payload.address,
+        lat: payload.lat,
+        lng: payload.lng,
+        packagesCount: payload.packagesCount || 1,
+        nextLat: payload.nextLat ?? null,
+        nextLng: payload.nextLng ?? null,
+        nextAddress: payload.nextAddress ?? null,
+      },
+    })
+    return { ok: true }
+  } catch (err) {
+    console.warn('Falha ao exibir notificação da parada:', err)
+    return { ok: false, reason: String(err?.message || err) }
+  }
+}
+
+async function clearStopNotificationDirect() {
+  try {
+    if (!('serviceWorker' in navigator)) return
+    const reg = await navigator.serviceWorker.ready
+    const list = await reg.getNotifications({ tag: 'despachai-active-stop' })
+    list.forEach((n) => n.close())
   } catch {}
-  return false
 }
 
 function openInWaze(lat, lng) {
@@ -132,6 +182,8 @@ export default function SoloRouteView({ onGoToHistory }) {
   const [newStopPicked, setNewStopPicked] = useState(null)
   const [editingStopIndex, setEditingStopIndex] = useState(null)
   const [editStopInput, setEditStopInput] = useState('')
+  const [expandedSoloStopPkgs, setExpandedSoloStopPkgs] = useState({})
+  const [failingSoloPkgKey, setFailingSoloPkgKey] = useState(null)
   const [editStopPicked, setEditStopPicked] = useState(null)
   const [editingBusy, setEditingBusy] = useState(false)
   const [startingRoute, setStartingRoute] = useState(false)
@@ -308,7 +360,7 @@ export default function SoloRouteView({ onGoToHistory }) {
     }
   }
 
-  // Escuta baixas feitas diretamente pela Notificação Interativa do Service Worker (sem sair do Waze)
+  // Escuta eventos da Notificação Interativa do Service Worker (baixa + abertura direta do modal de insucesso)
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return
     const onSwMsg = (event) => {
@@ -317,6 +369,15 @@ export default function SoloRouteView({ onGoToHistory }) {
         if (event.data.route.all_stops_done && event.data.route.status !== 'completed') {
           setShowClosingModal(true)
         }
+      } else if (event.data?.type === 'OPEN_FAILURE_MODAL') {
+        const idx = Number(event.data.stopIndex || 0)
+        setActiveRoute((curr) => {
+          if (curr?.stops) {
+            const target = curr.stops.find((s) => s.index === idx) || curr.stops.find((s) => s.status === 'pending')
+            if (target) setFailureModalStop(target)
+          }
+          return curr
+        })
       }
     }
     navigator.serviceWorker.addEventListener('message', onSwMsg)
@@ -327,27 +388,55 @@ export default function SoloRouteView({ onGoToHistory }) {
   useEffect(() => {
     if (!notifBarActive) return
     if (!activeRoute || activeRoute.status !== 'active') {
-      sendSwMessage({ type: 'CLEAR_ACTIVE_STOP_NOTIFICATION' })
+      clearStopNotificationDirect()
       setNotifBarActive(false)
       return
     }
-    const nextPending = (activeRoute.stops || []).find((s) => s.status === 'pending')
-    if (nextPending) {
-      sendSwMessage({
-        type: 'SHOW_ACTIVE_STOP_NOTIFICATION',
-        payload: {
-          routeId: activeRoute.id,
-          stopIndex: nextPending.index,
-          totalStops: activeRoute.total_stops || activeRoute.stops.length,
-          address: nextPending.address,
-          lat: nextPending.lat,
-          lng: nextPending.lng,
-        },
+    const pendingStops = (activeRoute.stops || []).filter((s) => s.status === 'pending')
+    const currentPending = pendingStops[0]
+    const upcomingPending = pendingStops[1]
+    if (currentPending) {
+      showStopNotificationDirect({
+        routeId: activeRoute.id,
+        stopIndex: currentPending.index,
+        totalStops: activeRoute.total_stops || activeRoute.stops.length,
+        address: currentPending.address,
+        lat: currentPending.lat,
+        lng: currentPending.lng,
+        packagesCount: currentPending.packages_count || 1,
+        nextLat: upcomingPending?.lat ?? null,
+        nextLng: upcomingPending?.lng ?? null,
+        nextAddress: upcomingPending?.address ?? null,
       })
     } else {
-      sendSwMessage({ type: 'CLEAR_ACTIVE_STOP_NOTIFICATION' })
+      clearStopNotificationDirect()
     }
   }, [notifBarActive, activeRoute])
+
+  const triggerNotifBarForRoute = async (routeObj, showDeniedWarning = false) => {
+    if (!notifSupported || !routeObj || routeObj.status !== 'active') return
+    const pendingStops = (routeObj.stops || []).filter((s) => s.status === 'pending')
+    const currentPending = pendingStops[0]
+    const upcomingPending = pendingStops[1]
+    if (!currentPending) return
+    const res = await showStopNotificationDirect({
+      routeId: routeObj.id,
+      stopIndex: currentPending.index,
+      totalStops: routeObj.total_stops || routeObj.stops.length,
+      address: currentPending.address,
+      lat: currentPending.lat,
+      lng: currentPending.lng,
+      packagesCount: currentPending.packages_count || 1,
+      nextLat: upcomingPending?.lat ?? null,
+      nextLng: upcomingPending?.lng ?? null,
+      nextAddress: upcomingPending?.address ?? null,
+    })
+    if (res.ok) {
+      setNotifBarActive(true)
+    } else if (showDeniedWarning && res.reason === 'denied') {
+      setErrorMsg('Notificações estão bloqueadas no Chrome. Toque no cadeado ao lado da URL → Permissões → Notificações → Permitir.')
+    }
+  }
 
   const handleToggleNotifBar = async () => {
     if (!notifSupported) {
@@ -356,18 +445,10 @@ export default function SoloRouteView({ onGoToHistory }) {
     }
     if (notifBarActive) {
       setNotifBarActive(false)
-      await sendSwMessage({ type: 'CLEAR_ACTIVE_STOP_NOTIFICATION' })
+      await clearStopNotificationDirect()
       return
     }
-    let perm = Notification.permission
-    if (perm === 'default') {
-      perm = await Notification.requestPermission()
-    }
-    if (perm !== 'granted') {
-      setErrorMsg('Ative a permissão de Notificações no Chrome para usar a Barra Rápida no Waze.')
-      return
-    }
-    setNotifBarActive(true)
+    await triggerNotifBarForRoute(activeRoute, true)
   }
 
   const addBulkStops = () => {
@@ -488,6 +569,33 @@ export default function SoloRouteView({ onGoToHistory }) {
     }
   }
 
+  const handleMarkSoloPackage = async (stopIndex, trackingCode, status, failureReason = null) => {
+    if (!activeRoute) return
+    setMarkingStop(`${stopIndex}:${trackingCode}`)
+    try {
+      const { ok, json, error } = await fetchSafe(
+        `/solo-routes/${activeRoute.id}/stops/${stopIndex}/package`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tracking_code: trackingCode,
+            status,
+            failure_reason: failureReason,
+          }),
+        }
+      )
+      if (!ok) {
+        setErrorMsg(json?.detail || error || 'Erro ao atualizar pacote')
+        return
+      }
+      setFailingSoloPkgKey(null)
+      setActiveRoute(json.route)
+    } finally {
+      setMarkingStop(null)
+    }
+  }
+
   const handleMarkStop = async (stopIndex, status, failureReason = null) => {
     if (!activeRoute) return
     setMarkingStop(stopIndex)
@@ -545,7 +653,35 @@ export default function SoloRouteView({ onGoToHistory }) {
     }
   }
 
-  const handleFinishAndSave = async ({ revenue = 0, cost = 0 } = {}) => {
+  const handleDeliverAllPending = async () => {
+    if (!activeRoute) return
+    const pendingCnt = (activeRoute.stops || []).filter((s) => s.status === 'pending').length
+    if (pendingCnt === 0) return
+    const confirmed = window.confirm(
+      `Marcar todas as ${pendingCnt} entrega(s) pendente(s) como ENTREGUE?\n\n(Os insucessos já marcados serão mantidos intactos.)`
+    )
+    if (!confirmed) return
+    setEditingBusy(true)
+    setErrorMsg('')
+    try {
+      const { ok, json, error } = await fetchSafe(`/solo-routes/${activeRoute.id}/deliver-all-pending`, {
+        method: 'POST',
+      })
+      if (!ok || !json?.route) {
+        throw new Error(json?.detail || error || 'Erro ao concluir pendentes')
+      }
+      setActiveRoute(json.route)
+      if (json.route.all_stops_done && json.route.status !== 'completed') {
+        setShowClosingModal(true)
+      }
+    } catch (err) {
+      setErrorMsg(err.message)
+    } finally {
+      setEditingBusy(false)
+    }
+  }
+
+  const handleFinishAndSave = async ({ revenue = 0, cost = 0, actualDurationMin = null } = {}) => {
     if (!activeRoute) return
     setFinishing(true)
     try {
@@ -556,6 +692,7 @@ export default function SoloRouteView({ onGoToHistory }) {
           name: finishNameInput.trim() || activeRoute.name,
           revenue_value: revenue,
           cost_value: cost,
+          actual_duration_min: actualDurationMin,
         }),
       })
       if (!ok) throw new Error(json?.detail || error || 'Erro ao finalizar rota')
@@ -581,6 +718,8 @@ export default function SoloRouteView({ onGoToHistory }) {
       })
       if (!ok || !json?.route) throw new Error(json?.detail || error || 'Erro ao iniciar rota')
       setActiveRoute(json.route)
+      // Ativa automaticamente a notificação interativa para controle rápido no Waze
+      triggerNotifBarForRoute(json.route)
     } catch (err) {
       setErrorMsg(err.message)
     } finally {
@@ -826,45 +965,18 @@ export default function SoloRouteView({ onGoToHistory }) {
                 onEnterPress={addStop}
               />
               {speechSupported && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => toggleVoiceInput('stop')}
-                    title="Falar endereço da parada"
-                    className={`px-3.5 rounded-xl flex items-center justify-center transition ${
-                      listeningField === 'stop'
-                        ? 'bg-red-600 text-white animate-pulse'
-                        : 'bg-gray-100 dark:bg-[#1E293B] text-gray-700 dark:text-gray-200 hover:bg-emerald-100'
-                    }`}
-                  >
-                    {listeningField === 'stop' ? <MicOff size={18} /> : <Mic size={18} />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (voiceBurstMode) {
-                        setVoiceBurstMode(false)
-                        if (recognitionRef.current) {
-                          try { recognitionRef.current.stop() } catch {}
-                        }
-                        setListeningField(null)
-                      } else {
-                        setVoiceBurstMode(true)
-                        if (listeningField !== 'stop') {
-                          toggleVoiceInput('stop')
-                        }
-                      }
-                    }}
-                    title="Modo Rajada: escolheu no autocomplete, bipa e já abre o microfone pro próximo"
-                    className={`px-2.5 rounded-xl text-[11px] font-black flex items-center justify-center gap-1 transition whitespace-nowrap ${
-                      voiceBurstMode
-                        ? 'bg-[#F59E0B] text-[#0F172A] shadow-md'
-                        : 'bg-slate-100 dark:bg-[#1E293B] text-slate-600 dark:text-[#94A3B8] border border-slate-200 dark:border-[#334155]'
-                    }`}
-                  >
-                    {voiceBurstMode ? '⏹ Rajada' : '🎙️ Rajada'}
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => toggleVoiceInput('stop')}
+                  title="Falar endereço da parada"
+                  className={`px-3.5 rounded-xl flex items-center justify-center transition ${
+                    listeningField === 'stop'
+                      ? 'bg-red-600 text-white animate-pulse'
+                      : 'bg-gray-100 dark:bg-[#1E293B] text-gray-700 dark:text-gray-200 hover:bg-emerald-100'
+                  }`}
+                >
+                  {listeningField === 'stop' ? <MicOff size={18} /> : <Mic size={18} />}
+                </button>
               )}
               <button
                 type="button"
@@ -874,6 +986,38 @@ export default function SoloRouteView({ onGoToHistory }) {
                 <Plus size={18} />
               </button>
             </div>
+
+            {/* Botão Modo Rajada em linha própria e bem visível no celular */}
+            {speechSupported && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (voiceBurstMode) {
+                    setVoiceBurstMode(false)
+                    if (recognitionRef.current) {
+                      try { recognitionRef.current.stop() } catch {}
+                    }
+                    setListeningField(null)
+                  } else {
+                    setVoiceBurstMode(true)
+                    if (listeningField !== 'stop') {
+                      toggleVoiceInput('stop')
+                    }
+                  }
+                }}
+                className={`w-full py-2.5 px-4 rounded-xl text-xs font-black flex items-center justify-center gap-2 transition active:scale-[0.99] border ${
+                  voiceBurstMode
+                    ? 'bg-[#F59E0B] text-[#0F172A] border-[#F59E0B] shadow-md animate-pulse'
+                    : 'bg-amber-50 dark:bg-[#F59E0B]/10 text-amber-700 dark:text-[#F59E0B] border-amber-200 dark:border-[#F59E0B]/30 hover:bg-amber-100 dark:hover:bg-[#F59E0B]/20'
+                }`}
+              >
+                {voiceBurstMode ? (
+                  <>⏹ Parar Modo Rajada por Voz (ativo)</>
+                ) : (
+                  <>🎙️ Ativar Modo Rajada por Voz (bipa e ouve o próximo)</>
+                )}
+              </button>
+            )}
 
             {listeningField === 'stop' && (
               <p className="text-xs font-semibold text-red-600 animate-pulse">
@@ -1003,6 +1147,7 @@ export default function SoloRouteView({ onGoToHistory }) {
   // ==================== MODO EXECUÇÃO (ZEO / CIRCUIT) ====================
   const stops = activeRoute.stops || []
   const doneCount = (activeRoute.delivered_count || 0) + (activeRoute.failed_count || 0)
+  const pendingCount = stops.filter((s) => s.status === 'pending').length
   const totalStops = stops.length
   const progressPct = totalStops > 0 ? Math.round((doneCount / totalStops) * 100) : 0
   const nextStop = stops.find((s) => s.status === 'pending') || null
@@ -1074,12 +1219,12 @@ export default function SoloRouteView({ onGoToHistory }) {
 
         {/* Barra de progresso */}
         <div>
-          <div className="flex justify-between text-xs font-semibold mb-1">
+          <div className="flex flex-wrap justify-between items-center gap-1 text-xs font-semibold mb-1">
             <span className="text-gray-600 dark:text-gray-300">
-              Progresso: {doneCount}/{totalStops} ({progressPct}%)
+              📦 {activeRoute.delivered_packages_count ?? activeRoute.delivered_count ?? 0}/{activeRoute.total_packages_count ?? totalStops} pcts • 📍 {doneCount}/{totalStops} paradas ({progressPct}%)
             </span>
             <span className="text-emerald-600 dark:text-emerald-400">
-              ✅ {activeRoute.delivered_count || 0} • ❌ {activeRoute.failed_count || 0}
+              ✅ {activeRoute.delivered_packages_count ?? activeRoute.delivered_count ?? 0} • ❌ {activeRoute.failed_packages_count ?? activeRoute.failed_count ?? 0}
             </span>
           </div>
           <div className="h-2.5 w-full rounded-full bg-gray-200 dark:bg-[#1E293B] overflow-hidden">
@@ -1113,10 +1258,17 @@ export default function SoloRouteView({ onGoToHistory }) {
       {/* Card em Destaque: Próxima Parada OU Rota Concluída */}
       {nextStop ? (
         <div className="rounded-3xl p-5 bg-gradient-to-br from-slate-900 via-emerald-950 to-slate-900 text-white shadow-2xl border border-emerald-500/30 space-y-4">
-          <div className="flex items-center justify-between">
-            <span className="px-3 py-1 rounded-full bg-emerald-500/30 border border-emerald-400/40 text-xs font-black uppercase tracking-wider">
-              Parada #{nextStop.index} de {totalStops}
-            </span>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <span className="px-3 py-1 rounded-full bg-emerald-500/30 border border-emerald-400/40 text-xs font-black uppercase tracking-wider">
+                Parada #{nextStop.index} de {totalStops}
+              </span>
+              {(nextStop.packages_count || 1) > 1 && (
+                <span className="px-2.5 py-1 rounded-full bg-amber-400/25 border border-amber-300/40 text-amber-200 text-xs font-black">
+                  📦 {nextStop.packages_count} pacotes
+                </span>
+              )}
+            </div>
             <span className="text-xs text-emerald-200 flex items-center gap-1">
               <Clock size={13} /> Próxima da fila
             </span>
@@ -1130,7 +1282,10 @@ export default function SoloRouteView({ onGoToHistory }) {
           <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
-              onClick={() => openInWaze(nextStop.lat, nextStop.lng)}
+              onClick={async () => {
+                await triggerNotifBarForRoute(activeRoute, false)
+                openInWaze(nextStop.lat, nextStop.lng)
+              }}
               className="py-3.5 px-4 rounded-2xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-lg transition active:scale-95"
             >
               <Navigation size={18} /> Ir no Waze
@@ -1144,7 +1299,7 @@ export default function SoloRouteView({ onGoToHistory }) {
             </button>
           </div>
 
-          {/* Botões de Baixa (avança automaticamente para a próxima) */}
+          {/* Botões de Baixa (baixa padrão em todos os pacotes da parada + opção individual) */}
           <div className="grid grid-cols-2 gap-2.5 pt-1">
             <button
               type="button"
@@ -1152,7 +1307,7 @@ export default function SoloRouteView({ onGoToHistory }) {
               onClick={() => handleMarkStop(nextStop.index, 'delivered')}
               className="py-3.5 px-4 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-lg disabled:opacity-60 transition active:scale-95"
             >
-              <CheckCircle2 size={18} /> Sucesso
+              <CheckCircle2 size={18} /> {(nextStop.packages_count || 1) > 1 ? `Sucesso (${nextStop.packages_count})` : 'Sucesso'}
             </button>
             <button
               type="button"
@@ -1163,6 +1318,116 @@ export default function SoloRouteView({ onGoToHistory }) {
               <XCircle size={18} /> Insucesso
             </button>
           </div>
+
+          {((nextStop.tracking_codes && nextStop.tracking_codes.length > 1) || (nextStop.packages_count || 1) > 1) && (
+            <div className="pt-1 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() =>
+                  setExpandedSoloStopPkgs((prev) => ({ ...prev, [nextStop.index]: !prev[nextStop.index] }))
+                }
+                className="text-xs font-bold text-amber-300 hover:text-amber-200 flex items-center gap-1.5"
+              >
+                <Package size={14} />
+                {expandedSoloStopPkgs[nextStop.index]
+                  ? 'Ocultar pacotes individuais'
+                  : `Baixar 1 a 1 / insucesso parcial (${nextStop.tracking_codes?.length || nextStop.packages_count} pcts)`}
+              </button>
+
+              {expandedSoloStopPkgs[nextStop.index] && (
+                <div className="mt-2.5 space-y-1.5">
+                  {(nextStop.tracking_codes && nextStop.tracking_codes.length > 0
+                    ? nextStop.tracking_codes
+                    : Array.from({ length: nextStop.packages_count || 1 }, (_, i) => `Pacote #${i + 1}`)
+                  ).map((code) => {
+                    const pkgInfo = (nextStop.package_statuses && nextStop.package_statuses[code]) || {
+                      status: nextStop.status || 'pending',
+                      failure_reason: nextStop.failure_reason || null,
+                    }
+                    const pkgKey = `${nextStop.index}:${code}`
+                    const isPkgDone = pkgInfo.status === 'delivered'
+                    const isPkgFail = pkgInfo.status === 'failed'
+                    return (
+                      <div
+                        key={code}
+                        className="p-2.5 rounded-xl bg-slate-950/60 border border-white/10 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span
+                              className={`text-xs font-mono font-bold ${
+                                isPkgDone
+                                  ? 'line-through text-emerald-400'
+                                  : isPkgFail
+                                  ? 'text-rose-400'
+                                  : 'text-white'
+                              }`}
+                            >
+                              {code}
+                            </span>
+                            {isPkgFail && pkgInfo.failure_reason && (
+                              <span className="ml-2 text-[10px] font-bold text-rose-300">
+                                ({pkgInfo.failure_reason})
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1 flex-shrink-0">
+                            {pkgInfo.status === 'pending' ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={markingStop === pkgKey}
+                                  onClick={() => handleMarkSoloPackage(nextStop.index, code, 'delivered')}
+                                  className="px-2 py-1 rounded bg-emerald-500/25 text-emerald-200 text-[10px] font-black"
+                                >
+                                  ✓ Entregue
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={markingStop === pkgKey}
+                                  onClick={() =>
+                                    setFailingSoloPkgKey(failingSoloPkgKey === pkgKey ? null : pkgKey)
+                                  }
+                                  className="px-2 py-1 rounded bg-rose-500/30 text-rose-200 text-[10px] font-black"
+                                >
+                                  ✕ Insucesso
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={markingStop === pkgKey}
+                                onClick={() => handleMarkSoloPackage(nextStop.index, code, 'pending')}
+                                className="p-1 rounded bg-white/10 text-gray-200"
+                                title="Voltar pacote para pendente"
+                              >
+                                <RotateCcw size={12} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {failingSoloPkgKey === pkgKey && (
+                          <div className="flex flex-wrap gap-1 pt-1">
+                            {FAILURE_REASONS.map((reason) => (
+                              <button
+                                key={reason}
+                                type="button"
+                                onClick={() => handleMarkSoloPackage(nextStop.index, code, 'failed', reason)}
+                                className="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-500/30 text-rose-100 border border-rose-400/40"
+                              >
+                                {reason}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       ) : isFinished ? (
         <div className="card-premium p-6 text-center space-y-4 border-2 border-emerald-500/40 bg-emerald-50/50 dark:bg-emerald-950/20">
@@ -1313,6 +1578,19 @@ export default function SoloRouteView({ onGoToHistory }) {
           <span className="truncate text-emerald-900 dark:text-emerald-200">{activeRoute.start_address}</span>
         </div>
 
+        {/* Botão rápido: dar sucesso em todas as entregas pendentes restantes */}
+        {activeRoute.status === 'active' && pendingCount > 0 && (
+          <button
+            type="button"
+            disabled={editingBusy}
+            onClick={handleDeliverAllPending}
+            className="w-full py-2.5 px-4 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-[#10B981]/40 text-emerald-700 dark:text-[#10B981] font-black text-xs flex items-center justify-center gap-2 transition active:scale-[0.99] disabled:opacity-50"
+          >
+            <CheckCircle2 size={15} />
+            {editingBusy ? 'Concluindo...' : `Dar sucesso em todas as ${pendingCount} pendente(s)`}
+          </button>
+        )}
+
         {/* Paradas */}
         {stops.map((stop) => {
           const isCurrent = nextStop && nextStop.index === stop.index
@@ -1445,7 +1723,10 @@ export default function SoloRouteView({ onGoToHistory }) {
                   <div className="flex flex-wrap items-center gap-2 mt-2">
                     <button
                       type="button"
-                      onClick={() => openInWaze(stop.lat, stop.lng)}
+                      onClick={async () => {
+                        await triggerNotifBarForRoute(activeRoute, false)
+                        openInWaze(stop.lat, stop.lng)
+                      }}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-100 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300 text-xs font-bold hover:bg-sky-200"
                     >
                       <Navigation size={12} /> Waze
@@ -1480,6 +1761,117 @@ export default function SoloRouteView({ onGoToHistory }) {
                       </button>
                     )}
                   </div>
+
+                  {/* Baixa individual por código de rastreio (quando prédio tem 2+ pacotes Shopee) */}
+                  {((stop.tracking_codes && stop.tracking_codes.length > 1) || (stop.packages_count || 1) > 1) && (
+                    <div className="mt-2 pt-2 border-t border-gray-100 dark:border-[#334155]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedSoloStopPkgs((prev) => ({ ...prev, [stop.index]: !prev[stop.index] }))
+                        }
+                        className="text-[11px] font-bold text-amber-600 dark:text-amber-400 flex items-center gap-1"
+                      >
+                        <Package size={12} />
+                        {expandedSoloStopPkgs[stop.index]
+                          ? `Ocultar ${stop.tracking_codes.length} pacotes individuais`
+                          : `Baixar individualmente (${stop.tracking_codes.length} códigos)`}
+                      </button>
+
+                      {expandedSoloStopPkgs[stop.index] && (
+                        <div className="mt-2 space-y-1.5">
+                          {(stop.tracking_codes && stop.tracking_codes.length > 0
+                            ? stop.tracking_codes
+                            : Array.from({ length: stop.packages_count || 1 }, (_, i) => `Pacote #${i + 1}`)
+                          ).map((code) => {
+                            const pkgInfo = (stop.package_statuses && stop.package_statuses[code]) || {
+                              status: stop.status || 'pending',
+                              failure_reason: stop.failure_reason || null,
+                            }
+                            const pkgKey = `${stop.index}:${code}`
+                            const isPkgDone = pkgInfo.status === 'delivered'
+                            const isPkgFail = pkgInfo.status === 'failed'
+                            return (
+                              <div
+                                key={code}
+                                className="p-2 rounded-lg bg-gray-50 dark:bg-[#0F172A]/70 border border-gray-200 dark:border-[#334155] space-y-1.5"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <span
+                                      className={`text-xs font-mono font-bold ${
+                                        isPkgDone
+                                          ? 'line-through text-emerald-600'
+                                          : isPkgFail
+                                          ? 'text-rose-500'
+                                          : 'text-gray-800 dark:text-gray-100'
+                                      }`}
+                                    >
+                                      {code}
+                                    </span>
+                                    {isPkgFail && pkgInfo.failure_reason && (
+                                      <span className="ml-2 text-[10px] font-bold text-rose-500">
+                                        ({pkgInfo.failure_reason})
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1 flex-shrink-0">
+                                    {pkgInfo.status === 'pending' ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={markingStop === pkgKey}
+                                          onClick={() => handleMarkSoloPackage(stop.index, code, 'delivered')}
+                                          className="px-2 py-1 rounded bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 text-[10px] font-black"
+                                        >
+                                          ✓ Entregue
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={markingStop === pkgKey}
+                                          onClick={() =>
+                                            setFailingSoloPkgKey(failingSoloPkgKey === pkgKey ? null : pkgKey)
+                                          }
+                                          className="px-2 py-1 rounded bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300 text-[10px] font-black"
+                                        >
+                                          ✕ Falhou
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        disabled={markingStop === pkgKey}
+                                        onClick={() => handleMarkSoloPackage(stop.index, code, 'pending')}
+                                        className="p-1 rounded bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-300"
+                                        title="Voltar pacote para pendente"
+                                      >
+                                        <RotateCcw size={12} />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {failingSoloPkgKey === pkgKey && (
+                                  <div className="flex flex-wrap gap-1 pt-1">
+                                    {FAILURE_REASONS.map((reason) => (
+                                      <button
+                                        key={reason}
+                                        type="button"
+                                        onClick={() => handleMarkSoloPackage(stop.index, code, 'failed', reason)}
+                                        className="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800"
+                                      >
+                                        {reason}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -1520,10 +1912,19 @@ export default function SoloRouteView({ onGoToHistory }) {
         onConfirm={handleFinishAndSave}
       />
 
-      {/* Modal de Motivo de Insucesso */}
-      {failureModalStop && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-end sm:items-center justify-center p-4 backdrop-blur-sm">
-          <div className="bg-white dark:bg-[#0F172A] rounded-3xl p-5 w-full max-w-sm shadow-2xl space-y-3">
+      {/* Modal de Motivo de Insucesso (via React Portal no document.body -> sempre sobreposto na tela visível) */}
+      {failureModalStop && typeof document !== 'undefined' && createPortal(
+        <div
+          className="fixed inset-0 bg-black/70 z-[9999] flex items-end sm:items-center justify-center p-4 backdrop-blur-sm"
+          onClick={() => {
+            setFailureModalStop(null)
+            setCustomFailureReason('')
+          }}
+        >
+          <div
+            className="bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-[#334155] rounded-3xl p-5 w-full max-w-sm shadow-2xl space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
             <h3 className="text-base font-black text-gray-900 dark:text-white">
               Motivo do insucesso — Parada #{failureModalStop.index}
             </h3>
@@ -1534,7 +1935,7 @@ export default function SoloRouteView({ onGoToHistory }) {
                   key={reason}
                   type="button"
                   onClick={() => handleMarkStop(failureModalStop.index, 'failed', reason)}
-                  className="w-full text-left px-3.5 py-2.5 rounded-xl bg-gray-100 dark:bg-[#1E293B] hover:bg-rose-100 dark:hover:bg-rose-900/40 text-sm font-semibold text-gray-800 dark:text-gray-200 transition"
+                  className="w-full text-left px-3.5 py-2.5 rounded-xl bg-gray-100 dark:bg-[#0F172A] hover:bg-rose-100 dark:hover:bg-rose-900/40 text-sm font-semibold text-gray-800 dark:text-gray-200 transition"
                 >
                   {reason}
                 </button>
@@ -1568,12 +1969,13 @@ export default function SoloRouteView({ onGoToHistory }) {
                 setFailureModalStop(null)
                 setCustomFailureReason('')
               }}
-              className="w-full py-2 text-xs font-bold text-gray-500 hover:text-gray-700"
+              className="w-full py-2 text-xs font-bold text-gray-500 hover:text-gray-700 dark:text-gray-400"
             >
               Cancelar
             </button>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   )

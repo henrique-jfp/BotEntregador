@@ -54,6 +54,8 @@ export default function SeparationMode() {
   const [scanMode, setScanMode] = useState('barcode');
   const [barcodeInput, setBarcodeInput] = useState('');
   const [separationSession, setSeparationSession] = useState(null);
+  const [selectedRouteId, setSelectedRouteId] = useState('all'); // 'all' ou route.id para ordenar 1 cor por vez
+  const [routeScanCounts, setRouteScanCounts] = useState({}); // { route_id: { scanned, total } }
   const [lastScanned, setLastScanned] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -301,32 +303,30 @@ export default function SeparationMode() {
         setError(data.message);
         playBeep('error');
       } else {
+        // Sempre exibe a cor, a subrota e a sequência exata do pacote — inclusive após 100% (rebipagem)!
         setLastScanned(data);
         if (data.progress) {
           setSeparationSession(prev => ({
             ...prev,
+            total_packages: data.progress.total ?? prev?.total_packages ?? 0,
             scanned_packages: data.progress.scanned,
-            progress: data.progress.percentage
+            progress: data.progress.percentage,
+            completed: Boolean(data.completed),
           }));
-          if (data.completed) {
-            setRoutes([]);
-            setSeparationSession({
-              id: data.session_id || separationSession?.id,
-              total_packages: 0,
-              scanned_packages: 0,
-              progress: 0,
-              completed: true,
-            });
-            setLastScanned({
-              address: 'Separação concluída',
-              route_color: '#16a34a',
-              deliverer: 'Todos os pacotes foram bipados',
-              sequence: '-',
-              total_in_route: '-',
-            });
-          }
         }
-        playBeep('success');
+        if (data.route_id && data.route_progress) {
+          setRouteScanCounts(prev => ({
+            ...prev,
+            [data.route_id]: data.route_progress,
+          }));
+        }
+        // Avisa se o usuário está ordenando uma cor específica e bipou um pacote de outra cor por engano
+        if (selectedRouteId !== 'all' && data.route_id && String(data.route_id) !== String(selectedRouteId)) {
+          setError(`⚠️ Este pacote pertence à Rota ${data.route_number || ''} (${getColorName(data.route_color)}), não à cor filtrada!`);
+          playBeep('error');
+        } else {
+          playBeep('success');
+        }
       }
       setBarcodeInput('');
 
@@ -372,6 +372,41 @@ export default function SeparationMode() {
       }
     } catch (e) {
       alert("Erro ao iniciar rota");
+    }
+  };
+
+  const handleResetScans = async (targetRouteId = selectedRouteId) => {
+    const isRouteOnly = targetRouteId && targetRouteId !== 'all';
+    const confirmMsg = isRouteOnly
+      ? 'Zerar a contagem apenas desta cor para começar a ordenar por entrega?'
+      : 'Zerar a contagem de bipes para iniciar uma nova rodada (ex.: ordenar por sequência de entrega)?';
+    if (!confirm(confirmMsg)) return;
+    setLoading(true);
+    setError('');
+    try {
+      const qs = isRouteOnly ? `?route_id=${encodeURIComponent(targetRouteId)}` : '';
+      const res = await fetchSafe(`/separation/reset${qs}`, { method: 'POST' });
+      if (!res.ok) throw new Error(res.error || 'Não foi possível zerar a contagem');
+      if (res.json?.session) {
+        setSeparationSession(res.json.session);
+      }
+      if (isRouteOnly) {
+        setRouteScanCounts(prev => ({
+          ...prev,
+          [targetRouteId]: { scanned: 0, total: prev[targetRouteId]?.total || 0 },
+        }));
+      } else {
+        setRouteScanCounts({});
+      }
+      setLastScanned(null);
+      setBarcodeInput('');
+      if (scanMode === 'barcode') {
+        setTimeout(() => inputRef.current?.focus(), 100);
+      }
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -470,24 +505,84 @@ export default function SeparationMode() {
               )}
 
               <span className="text-xs text-gray-500 dark:text-gray-400">
-                {separationSession?.scanned_packages || 0} / {separationSession?.total_packages || 0}
+                {selectedRouteId !== 'all' && routeScanCounts[selectedRouteId]
+                  ? `${routeScanCounts[selectedRouteId].scanned} / ${routeScanCounts[selectedRouteId].total}`
+                  : `${separationSession?.scanned_packages || 0} / ${separationSession?.total_packages || 0}`}
               </span>
+              {separationSession?.completed && selectedRouteId === 'all' && (
+                <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 text-[10px] font-black">
+                  ✓ 100% · Rebipe liberado
+                </span>
+              )}
               <div className="flex-1 max-w-[80px] h-1.5 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
-                <div className="h-full bg-primary-500 transition-all" style={{ width: `${separationSession?.progress || 0}%` }} />
+                <div
+                  className="h-full bg-primary-500 transition-all"
+                  style={{
+                    width: `${
+                      selectedRouteId !== 'all' && routeScanCounts[selectedRouteId]?.total
+                        ? Math.round((routeScanCounts[selectedRouteId].scanned / routeScanCounts[selectedRouteId].total) * 100)
+                        : (separationSession?.progress || 0)
+                    }%`,
+                  }}
+                />
               </div>
               <button
-                onClick={separationSession?.completed ? startSeparationSession : handleSkipSeparation}
+                onClick={() => handleResetScans(selectedRouteId)}
                 disabled={loading}
-                className={`ml-2 px-2.5 py-1.5 rounded-lg text-[11px] font-bold disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${
-                  separationSession?.completed
-                    ? 'text-blue-700 bg-blue-100 hover:bg-blue-200'
-                    : 'text-amber-700 bg-amber-100 hover:bg-amber-200'
-                }`}
-                title={separationSession?.completed ? 'Iniciar uma nova separação' : 'Marcar a separação como concluída sem bipar os pacotes'}
+                className="ml-2 px-2.5 py-1.5 rounded-lg text-[11px] font-bold disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-blue-700 bg-blue-100 hover:bg-blue-200 dark:bg-blue-900/40 dark:text-blue-300 flex items-center gap-1"
+                title="Zera a contagem para iniciar nova rodada (ex.: ordenar cada cor por ordem de entrega)"
               >
-                {separationSession?.completed ? 'Nova separação' : 'Pular separação'}
+                <RotateCcw size={12} /> {selectedRouteId !== 'all' ? 'Zerar cor' : 'Zerar bipes'}
+              </button>
+              <button
+                onClick={handleSkipSeparation}
+                disabled={loading}
+                className="px-2 py-1.5 rounded-lg text-[11px] font-bold disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-amber-700 bg-amber-100 hover:bg-amber-200 dark:bg-amber-900/30 dark:text-amber-300"
+                title="Pular etapa de separação física"
+              >
+                Pular
               </button>
             </div>
+            {/* Seletor rápido de cor/subrota para a 2ª rodada (ordenar cada cor por entrega) */}
+            {routes.length > 1 && (
+              <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedRouteId('all')}
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold border transition-all ${
+                    selectedRouteId === 'all'
+                      ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900'
+                      : 'bg-white dark:bg-[#0F172A] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-[#334155]'
+                  }`}
+                >
+                  Todas ({separationSession?.total_packages || 0})
+                </button>
+                {routes.map((r, idx) => {
+                  const active = String(selectedRouteId) === String(r.id);
+                  const rc = routeScanCounts[r.id];
+                  return (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => setSelectedRouteId(active ? 'all' : r.id)}
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold border flex items-center gap-1 transition-all ${
+                        active
+                          ? 'text-white shadow-sm'
+                          : 'bg-white dark:bg-[#0F172A] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-[#334155]'
+                      }`}
+                      style={active ? { backgroundColor: r.color, borderColor: r.color } : {}}
+                      title="Filtrar contagem para ordenar esta cor por sequência de entrega"
+                    >
+                      <span className="w-2 h-2 rounded-full" style={{ backgroundColor: active ? '#fff' : r.color }} />
+                      <span>Rota {idx + 1} · {getColorName(r.color)}</span>
+                      <span className="opacity-80">
+                        ({rc ? `${rc.scanned}/${rc.total}` : r.total_packages})
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* View Toggle */}
@@ -712,33 +807,59 @@ export default function SeparationMode() {
                   isMobile ? (
                     /* BANNER FLUTUANTE MOBILE */
                     <div 
-                      className="bg-white dark:bg-[#1E293B] rounded-2xl shadow-[0_10px_40px_rgba(0,0,0,0.5)] border-l-8 overflow-hidden flex items-stretch"
-                      style={{ borderLeftColor: lastScanned.route_color }}
+                      className="bg-white dark:bg-[#1E293B] rounded-2xl shadow-[0_12px_40px_rgba(0,0,0,0.55)] border-2 overflow-hidden"
+                      style={{ borderColor: lastScanned.route_color }}
                     >
-                      <div className="flex-1 p-3 pl-4">
-                        <div className="flex justify-between items-start mb-1">
-                          <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">
-                            {getColorName(lastScanned.route_color)} • {lastScanned.deliverer || 'S/ Entregador'}
+                      <div
+                        className="px-4 py-2 flex items-center justify-between text-white font-black text-xs uppercase tracking-wider"
+                        style={{ backgroundColor: lastScanned.route_color }}
+                      >
+                        <span>
+                          {lastScanned.route_number ? `ROTA ${lastScanned.route_number} • ` : ''}
+                          {getColorName(lastScanned.route_color)}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="opacity-90 truncate max-w-[140px]">
+                            {lastScanned.deliverer || 'Você'}
                           </span>
-                          <button onClick={clearLastScan} className="text-gray-400 p-1 -mr-1 -mt-1 rounded-full hover:bg-gray-100">
-                            <X size={16} />
+                          <button onClick={clearLastScan} className="bg-black/25 p-1 rounded-full">
+                            <X size={14} />
                           </button>
                         </div>
-                        
-                        <div className="flex items-center gap-3">
-                          <div className="flex items-baseline gap-1">
-                            <span className="text-4xl font-black text-gray-900 dark:text-white leading-none">
-                              {lastScanned.sequence}
+                      </div>
+                      <div className="p-3.5 flex items-center gap-3">
+                        <div className="text-center px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#0F172A] border border-slate-200 dark:border-[#334155]">
+                          <span className="block text-[9px] font-black uppercase text-slate-400">Ordem</span>
+                          <div className="flex items-baseline justify-center gap-0.5">
+                            <span className="text-3xl font-black text-slate-900 dark:text-white leading-none tabular-nums">
+                              #{lastScanned.sequence}
                             </span>
-                            <span className="text-sm font-bold text-gray-400">
+                            <span className="text-xs font-bold text-slate-400 tabular-nums">
                               /{lastScanned.total_in_route}
                             </span>
                           </div>
-                          
-                          <div className="flex-1 border-l border-gray-200 dark:border-[#334155] pl-3">
-                            <p className="text-xs font-medium text-gray-600 dark:text-gray-300 line-clamp-2">
-                              {lastScanned.address}
-                            </p>
+                        </div>
+
+                        <div className="flex-1 min-w-0">
+                          <p className="text-xs font-bold text-slate-800 dark:text-slate-100 line-clamp-2">
+                            {lastScanned.address}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                            {lastScanned.already_scanned && (
+                              <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300">
+                                🔁 Rebipe
+                              </span>
+                            )}
+                            {lastScanned.packages_in_stop > 1 && (
+                              <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300">
+                                📦 {lastScanned.packages_in_stop} pcts nesta parada
+                              </span>
+                            )}
+                            {lastScanned.package_id && (
+                              <span className="text-[10px] font-mono text-slate-400 truncate">
+                                {lastScanned.package_id}
+                              </span>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -748,8 +869,10 @@ export default function SeparationMode() {
                     <>
                       <div className="absolute inset-0 bg-black/40" />
                       <div className="relative z-10 text-center p-6 w-full max-w-md animate-in fade-in zoom-in duration-300">
-                        <div className="mb-4 px-4 py-3 rounded-2xl bg-black/30 backdrop-blur-md inline-block">
-                          <h2 className="text-sm font-medium text-white/80 uppercase tracking-widest mb-1">Rota de Entrega</h2>
+                        <div className="mb-4 px-4 py-3 rounded-2xl bg-black/35 backdrop-blur-md inline-block">
+                          <h2 className="text-sm font-medium text-white/80 uppercase tracking-widest mb-1">
+                            {lastScanned.route_number ? `Subrota ${lastScanned.route_number}` : 'Rota de Entrega'}
+                          </h2>
                           <div className="text-3xl font-black text-white flex items-center justify-center gap-3">
                             <div className="w-8 h-8 rounded-full border-4 border-white shadow-lg" style={{ backgroundColor: lastScanned.route_color }} />
                             <span>{getColorName(lastScanned.route_color)}</span>
@@ -757,12 +880,22 @@ export default function SeparationMode() {
                           {lastScanned.deliverer && <p className="text-white font-semibold mt-2">{lastScanned.deliverer}</p>}
                         </div>
 
-                        <div className="bg-white text-gray-900 rounded-3xl shadow-2xl mx-auto p-6 max-w-[200px] border-4 border-white/50">
-                          <span className="block text-xs font-bold text-gray-400 uppercase tracking-widest mb-1">Posição</span>
-                          <span className="block text-[80px] leading-none font-black text-gray-900">{lastScanned.sequence}</span>
+                        <div className="bg-white text-gray-900 rounded-3xl shadow-2xl mx-auto p-6 max-w-[230px] border-4 border-white/50">
+                          <span className="block text-xs font-bold text-gray-400 uppercase tracking-widest mb-1">Ordem na Rota</span>
+                          <span className="block text-[76px] leading-none font-black text-gray-900 tabular-nums">#{lastScanned.sequence}</span>
+                          {lastScanned.already_scanned && (
+                            <span className="inline-block mt-2 mr-1 px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 text-xs font-black">
+                              🔁 Rebipe
+                            </span>
+                          )}
+                          {lastScanned.packages_in_stop > 1 && (
+                            <span className="inline-block mt-2 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-xs font-black">
+                              📦 {lastScanned.packages_in_stop} pcts neste local
+                            </span>
+                          )}
                           <div className="mt-3 pt-3 border-t-2 border-gray-100 flex justify-between text-xs font-bold text-gray-400">
-                            <span>TOTAL</span>
-                            <span className="text-lg text-gray-700">{lastScanned.total_in_route}</span>
+                            <span>PARADAS</span>
+                            <span className="text-lg text-gray-700 tabular-nums">{lastScanned.total_in_route}</span>
                           </div>
                         </div>
 

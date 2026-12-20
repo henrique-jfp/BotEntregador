@@ -2,12 +2,14 @@
 import logging
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
-from typing import Optional
+from typing import Optional, List
 from datetime import datetime
+import math
 from bot_multidelivery.schemas_models import (
-    StartSessionInput, RouteValueInput, FinalizeSessionInput
+    StartSessionInput, RouteValueInput, FinalizeSessionInput, SetBaseInput
 )
 from bot_multidelivery.session import session_manager, RouteStatus
+from bot_multidelivery.services.subroute_optimizer import group_ordered_points_into_stops
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/session", tags=["Sessions"])
@@ -20,6 +22,7 @@ class RenameSessionInput(BaseModel):
 
 class AdminMarkStopInput(BaseModel):
     package_id: str
+    package_ids: Optional[List[str]] = None
     status: str  # 'delivered' | 'failed' | 'pending'
     failure_reason: Optional[str] = None
 
@@ -27,50 +30,54 @@ class AdminMarkStopInput(BaseModel):
 def build_session_route_preview(route):
     points = route.optimized_order or []
     is_completed = (route.status == RouteStatus.COMPLETED) or (len(points) > 0 and route.pending_count == 0)
+    stops = group_ordered_points_into_stops(points)
+    unique_stops = len(stops)
+    dist_km = getattr(route, "distance_km", None)
+    if dist_km is None:
+        dist_km = route.total_distance_km
+    has_tracking = any(
+        getattr(p, "tracking_code", None)
+        or (getattr(p, "package_id", None) and not str(p.package_id).startswith("pkg_"))
+        for p in points
+    )
     return {
         "route_id": route.id,
         "id": route.id,
         "status": "completed" if is_completed else (route.status.value if hasattr(route.status, "value") else str(route.status)),
         "is_completed": is_completed,
-        "total_stops": len(points),
+        "vehicle": getattr(route, "vehicle", "bike") or "bike",
+        "distance_km": round(float(dist_km or 0.0), 2),
+        "estimated_duration_min": getattr(route, "estimated_duration_min", None),
+        "unique_stops_count": unique_stops,
+        "total_stops": unique_stops,
         "total_packages": len(points),
         "total_points": len(points),
         "packages_count": len(points),
+        "has_tracking": has_tracking,
         "delivered_count": route.delivered_count,
         "failed_count": route.failed_count,
         "pending_count": route.pending_count,
         "percentage_load": 0,
         "color": route.color,
+        "geometry": getattr(route, "route_geometry", None),
         "map_url": None,
         "points_sample": [
             {
-                "id": p.package_id,
-                "address": p.address,
-                "lat": p.lat,
-                "lng": p.lng,
-                "bairro": getattr(p, "bairro", ""),
-                "cep": getattr(p, "cep", ""),
-                "status": getattr(p, "status", "pending"),
-                "failure_reason": getattr(p, "failure_reason", None),
+                "index": st["index"],
+                "id": st["id"],
+                "address": st["address"],
+                "lat": st["lat"],
+                "lng": st["lng"],
+                "bairro": st["bairro"],
+                "cep": st["cep"],
+                "packages_count": st["packages_count"],
+                "status": st["status"],
+                "failure_reason": st["failure_reason"],
             }
-            for p in points
-            if getattr(p, "lat", None) and getattr(p, "lng", None)
+            for st in stops
+            if st["lat"] and st["lng"]
         ],
-        "stops": [
-            {
-                "index": idx + 1,
-                "id": p.package_id,
-                "package_id": p.package_id,
-                "address": p.address,
-                "lat": getattr(p, "lat", 0.0) or 0.0,
-                "lng": getattr(p, "lng", 0.0) or 0.0,
-                "bairro": getattr(p, "bairro", "") or "",
-                "cep": getattr(p, "cep", "") or "",
-                "status": getattr(p, "status", "pending") or "pending",
-                "failure_reason": getattr(p, "failure_reason", None),
-            }
-            for idx, p in enumerate(points)
-        ],
+        "stops": stops,
         "assigned_to": route.assigned_to_name,
         "assigned_to_id": route.assigned_to_telegram_id,
     }
@@ -115,6 +122,35 @@ async def set_route_value(data: RouteValueInput):
         return {"status": "success", "value": data.value}
         
     return {"status": "error", "message": "Sessão não encontrada"}
+
+@router.post("/base")
+async def set_session_base(data: SetBaseInput):
+    """Define e persiste a localização da base (ponto de partida) na sessão ativa."""
+    lat = float(data.base_lat)
+    lng = float(data.base_lng)
+    if (
+        not math.isfinite(lat)
+        or not math.isfinite(lng)
+        or not (-90.0 <= lat <= 90.0)
+        or not (-180.0 <= lng <= 180.0)
+        or (abs(lat) < 0.01 and abs(lng) < 0.01)
+    ):
+        raise HTTPException(status_code=400, detail="Coordenadas da base inválidas")
+
+    session = session_manager.get_session(data.session_id) if data.session_id else session_manager.get_current_session()
+    if not session:
+        raise HTTPException(status_code=404, detail="Sessão não encontrada")
+
+    address = (data.base_address if data.base_address is not None else session.base_address) or ""
+    session_manager.set_base_location(address.strip(), lat, lng, session.session_id)
+    return {
+        "status": "success",
+        "session_id": session.session_id,
+        "base_address": session.base_address,
+        "base_lat": session.base_lat,
+        "base_lng": session.base_lng,
+    }
+
 
 @router.post("/rename")
 async def rename_session(data: RenameSessionInput):
@@ -176,19 +212,20 @@ async def admin_mark_route_stop(session_id: str, route_id: str, data: AdminMarkS
     if not route:
         raise HTTPException(status_code=404, detail="Subrota não encontrada")
 
-    if data.status == "delivered":
-        route.mark_as_delivered(data.package_id)
-    elif data.status == "failed":
-        route.mark_as_failed(data.package_id, reason=data.failure_reason or "Insucesso")
-    else:
-        # Volta para pendente
-        if data.package_id in route.delivered_packages:
-            route.delivered_packages.remove(data.package_id)
-        for pt in route.optimized_order:
-            if getattr(pt, "package_id", None) == data.package_id:
-                pt.status = "pending"
-                pt.failure_reason = None
-                pt.status_detail = None
+    target_ids = data.package_ids if (data.package_ids and len(data.package_ids) > 0) else [data.package_id]
+    for pkg_id in target_ids:
+        if data.status == "delivered":
+            route.mark_as_delivered(pkg_id)
+        elif data.status == "failed":
+            route.mark_as_failed(pkg_id, reason=data.failure_reason or "Insucesso")
+        else:
+            if pkg_id in route.delivered_packages:
+                route.delivered_packages.remove(pkg_id)
+            for pt in route.optimized_order:
+                if getattr(pt, "package_id", None) == pkg_id:
+                    pt.status = "pending"
+                    pt.failure_reason = None
+                    pt.status_detail = None
 
     route_completed = route.total_packages > 0 and route.pending_count == 0
     if route_completed:
@@ -202,6 +239,56 @@ async def admin_mark_route_stop(session_id: str, route_id: str, data: AdminMarkS
         and all(r.total_packages > 0 and r.pending_count == 0 for r in session.routes)
     )
 
+    session_manager.save_session(session)
+
+    total_pkgs = sum(r.total_packages for r in session.routes)
+    total_deliv = sum(r.delivered_count for r in session.routes)
+    total_fail = sum(r.failed_count for r in session.routes)
+    total_pend = sum(r.pending_count for r in session.routes)
+
+    return {
+        "status": "success",
+        "route_completed": route_completed,
+        "all_routes_completed": all_routes_completed,
+        "route": build_session_route_preview(route),
+        "session_summary": {
+            "session_id": session.session_id,
+            "session_name": session.session_name,
+            "total_packages": total_pkgs,
+            "delivered": total_deliv,
+            "failed": total_fail,
+            "pending": total_pend,
+            "routes_completed": sum(1 for r in session.routes if r.total_packages > 0 and r.pending_count == 0),
+            "routes_total": len(session.routes),
+        },
+    }
+
+
+@router.post("/{session_id}/routes/{route_id}/deliver-all-pending")
+async def admin_deliver_all_pending_route_stops(session_id: str, route_id: str):
+    """Marca todos os pacotes ainda pendentes desta subrota como entregues (preservando insucessos)."""
+    session = session_manager.get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Sessão não encontrada")
+
+    route = next((r for r in (session.routes or []) if r.id == route_id), None)
+    if not route:
+        raise HTTPException(status_code=404, detail="Subrota não encontrada")
+
+    for pt in (route.optimized_order or []):
+        st = getattr(pt, "status", "pending") or "pending"
+        if st not in ("delivered", "failed", "returned"):
+            route.mark_as_delivered(pt.package_id)
+
+    route_completed = route.total_packages > 0 and route.pending_count == 0
+    if route_completed:
+        route.status = RouteStatus.COMPLETED
+        route.finished_at = datetime.now()
+
+    all_routes_completed = (
+        len(session.routes) > 0
+        and all(r.total_packages > 0 and r.pending_count == 0 for r in session.routes)
+    )
     session_manager.save_session(session)
 
     total_pkgs = sum(r.total_packages for r in session.routes)
@@ -290,16 +377,16 @@ async def get_routes_status():
     return [
         {
             "id": r.id,
-            "assigned_to_name": r.assigned_to_name,
+            "assigned_to_name": r.assigned_to_name or f"Rota {idx + 1} (Você)",
             "assigned_to_telegram_id": r.assigned_to_telegram_id,
             "color": r.color,
-            "status": r.status,
+            "status": str(getattr(r.status, "value", r.status)),
             "total_packages": r.total_packages,
             "delivered": r.delivered_count,
             "pending": r.pending_count
         }
-        for r in routes
-        if r.status != "completed"
+        for idx, r in enumerate(routes)
+        if str(getattr(r.status, "value", r.status)) != "completed"
     ]
 
 @router.get("/{session_id}/resume")
@@ -332,24 +419,32 @@ async def resume_session(session_id: str):
 
 @router.post("/cancel-import")
 async def cancel_import():
-    """Cancela a importação e limpa a sessão atual"""
+    """Cancela a sessão atual em foco, removendo seus romaneios e rotas para não misturar com futuras importações."""
+    from bot_multidelivery.services.barcode_separator import barcode_separator
+
     session = session_manager.get_current_session()
-    
     if not session:
-        raise HTTPException(status_code=404, detail="Nenhuma sessão ativa")
-    
-    # Limpa romaneios e rotas
+        barcode_separator.clear()
+        return {
+            "status": "success",
+            "message": "Nenhuma sessão ativa em foco"
+        }
+
+    sid = session.session_id
     session.romaneios = []
     session.routes = []
     session.current_step = "idle"
     session.num_deliverers = 0
-    session_manager.save_session(session)
-    
-    logger.info(f"✅ Sessão {session.session_id} cancelada (romaneios/rotas limpas)")
-    
+    session_manager.delete_session(sid, force=True)
+    if barcode_separator.session_id == sid:
+        barcode_separator.clear()
+
+    logger.info(f"✅ Sessão {sid} cancelada e removida com sucesso")
+
     return {
         "status": "success",
-        "message": "Importação cancelada e sessão limpa"
+        "session_id": sid,
+        "message": "Sessão cancelada e removida"
     }
 
 
@@ -405,6 +500,12 @@ async def delete_session(session_id: str, force: str = Query('false')):
         force_bool = force in [True, 'true', 'True', 1, '1']
         logger.warning(f"[DEBUG] DELETE /session/{{session_id}} force interpretado como: {force_bool}")
         session_manager.delete_session(session_id, force=force_bool)
+        try:
+            from bot_multidelivery.services.barcode_separator import barcode_separator
+            if barcode_separator.session_id == session_id:
+                barcode_separator.clear()
+        except Exception:
+            pass
         logger.info(f"🗑️ Sessão deletada: {session_id}")
         return {"status": "success", "message": f"Sessão {session_id} deletada com sucesso"}
     except Exception as e:

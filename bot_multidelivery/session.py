@@ -43,6 +43,12 @@ class Route:
     optimized_order: List[DeliveryPoint] = field(default_factory=list)
     delivered_packages: List[str] = field(default_factory=list)  # package_ids
     map_file: Optional[str] = None  # Caminho do mapa HTML gerado
+    vehicle: str = 'bike'  # 'bike' (contramão) | 'car'
+    return_to_base: bool = False  # True = fecha o laço retornando à base
+    distance_km: Optional[float] = None
+    estimated_duration_min: Optional[float] = None
+    unique_stops_count: Optional[int] = None
+    route_geometry: Optional[List[List[float]]] = None
     
     @property
     def total_packages(self) -> int:
@@ -87,7 +93,22 @@ class Route:
         if not self.optimized_order:
             return 0.0
 
-        coords = [(p.lat, p.lng) for p in self.optimized_order]
+        # Dedup consecutivo por parada normalizada para não somar ida/volta falsa no mesmo prédio
+        from .utils.address_normalizer import normalize_stop_key
+        coords = []
+        last_addr = None
+        for p in self.optimized_order:
+            lat = getattr(p, "lat", 0) or 0
+            lng = getattr(p, "lng", 0) or 0
+            addr = normalize_stop_key(getattr(p, "address", "") or "", float(lat), float(lng))
+            if not lat or not lng:
+                continue
+            if addr and addr == last_addr:
+                continue
+            last_addr = addr
+            coords.append((lat, lng))
+        if len(coords) < 2:
+            return 0.0
         osrm_distance = get_route_distance_km(coords)
         if osrm_distance is not None:
             return round(osrm_distance, 2)

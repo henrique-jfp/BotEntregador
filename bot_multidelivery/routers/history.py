@@ -6,12 +6,38 @@ Histórico unificado de todas as rotas:
 Tudo em uma única lista cronológica com o mesmo formato de card.
 """
 import logging
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
 from bot_multidelivery.session import session_manager
-from bot_multidelivery.services.solo_route_service import list_solo_routes
+from bot_multidelivery.services.solo_route_service import list_solo_routes, rename_solo_route
+from bot_multidelivery.routers.analytics import _solo_stop_package_outcomes
+from bot_multidelivery.utils.address_normalizer import normalize_stop_key
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/history", tags=["History"])
+
+
+class RenameHistoryRouteInput(BaseModel):
+    name: str
+
+
+@router.patch("/routes/{source}/{route_id}/rename")
+async def rename_history_route(source: str, route_id: str, data: RenameHistoryRouteInput):
+    """Renomeia qualquer rota no Histórico (Rápida ou Roteirizador)."""
+    clean_name = (data.name or "").strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Informe um nome válido")
+
+    if source == "rapida":
+        updated = rename_solo_route(route_id, clean_name)
+        if not updated:
+            raise HTTPException(status_code=404, detail="Rota rápida não encontrada")
+        return {"status": "success", "id": route_id, "name": updated["name"]}
+
+    session = session_manager.rename_session(clean_name, route_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Sessão não encontrada")
+    return {"status": "success", "id": route_id, "name": session.session_name}
 
 
 @router.delete("/sessions/{session_id}")
@@ -47,6 +73,7 @@ async def list_history_sessions(limit: int = 100):
         failure_stats = {}
         total_failed = 0
         total_delivered = 0
+        stop_keys = set()
         subroutes_payload = []
 
         for idx, route in enumerate(s.routes or []):
@@ -54,6 +81,11 @@ async def list_history_sessions(limit: int = 100):
             r_failed = 0
             r_total = len(route.optimized_order or [])
             for point in (route.optimized_order or []):
+                stop_keys.add(normalize_stop_key(
+                    getattr(point, "address", "") or "",
+                    float(getattr(point, "lat", 0.0) or 0.0),
+                    float(getattr(point, "lng", 0.0) or 0.0),
+                ))
                 if point.status == "failed":
                     total_failed += 1
                     r_failed += 1
@@ -99,6 +131,8 @@ async def list_history_sessions(limit: int = 100):
             "created_at": created_iso,
             "completed_at": completed_iso,
             "addresses_count": s.total_packages,
+            "total_packages": s.total_packages,
+            "total_stops": len(stop_keys) if stop_keys else s.total_packages,
             "deliverers_count": s.num_deliverers or len(s.routes or []),
             "subroutes": subroutes_payload,
             "financial": {
@@ -119,15 +153,25 @@ async def list_history_sessions(limit: int = 100):
             "is_completed": is_completed,
         })
 
-    # 2. Rotas Rápidas (Modo Solo)
+    # 2. Rotas Rápidas (Modo Solo) — conta PACOTES e PARADAS com a mesma régua do Roteirizador
     for r in solo_routes:
         stops = r.get("stops") or []
         failure_stats = {}
+        total_packages = 0
+        total_delivered = 0
+        total_failed = 0
         for st in stops:
-            if st.get("status") == "failed":
-                reason = st.get("failure_reason") or "Não especificado"
-                failure_stats[reason] = failure_stats.get(reason, 0) + 1
+            outcomes = _solo_stop_package_outcomes(st)
+            total_packages += len(outcomes)
+            for p_st, p_reason in outcomes:
+                if p_st == "delivered":
+                    total_delivered += 1
+                elif p_st in ("failed", "returned"):
+                    total_failed += 1
+                    reason = p_reason or "Não especificado"
+                    failure_stats[reason] = failure_stats.get(reason, 0) + 1
 
+        total_stops = len(stops)
         is_completed = r.get("status") == "completed"
         created_iso = r.get("created_at")
         completed_iso = r.get("completed_at")
@@ -142,7 +186,9 @@ async def list_history_sessions(limit: int = 100):
             "session_name": r.get("name") or f"Rota Rápida {r['id'][:6]}",
             "created_at": created_iso,
             "completed_at": completed_iso,
-            "addresses_count": r.get("total_stops") or len(stops),
+            "addresses_count": total_packages,
+            "total_packages": total_packages,
+            "total_stops": total_stops,
             "deliverers_count": 1,
             "distance_km": r.get("total_distance_km") or 0.0,
             "duration_min": r.get("total_duration_min") or 0.0,
@@ -159,8 +205,8 @@ async def list_history_sessions(limit: int = 100):
             "statistics": {
                 "step": "completed" if is_completed else "delivering",
                 "is_finalized": is_completed,
-                "total_delivered": r.get("delivered_count") or 0,
-                "total_failed": r.get("failed_count") or 0,
+                "total_delivered": total_delivered,
+                "total_failed": total_failed,
                 "failure_reasons": failure_stats,
             },
             "status": "completed" if is_completed else "active",

@@ -7,6 +7,8 @@ import io
 import os
 import tempfile
 from fastapi import APIRouter, UploadFile, File, HTTPException, Query, Form
+from pydantic import BaseModel
+from typing import List, Optional
 from bot_multidelivery.parsers.pdf_parser import extract_addresses_from_pdf
 from bot_multidelivery.parsers.csv_parser import parse_csv_addresses
 from bot_multidelivery.parsers.shopee_parser import parse_shopee_excel
@@ -14,6 +16,7 @@ from bot_multidelivery.parsers.md_romaneio_parser import parse_md_romaneio_excel
 from bot_multidelivery.session import session_manager, Romaneio, DailySession
 from bot_multidelivery.persistence import data_store
 from bot_multidelivery.models import DeliveryPoint
+from bot_multidelivery.utils.address_normalizer import detect_suspicious_pins
 from datetime import datetime
 import uuid
 import re
@@ -25,7 +28,9 @@ logger = logging.getLogger(__name__)
 async def import_romaneio(
     file: UploadFile = File(None),
     route_value: float = Query(None),
-    manual_addresses: str = Form(None)
+    manual_addresses: str = Form(None),
+    session_id: Optional[str] = Form(None),
+    new_session: bool = Form(False),
 ):
     """
     Importa romaneio E/OU adiciona endereços manualmente
@@ -201,24 +206,31 @@ async def import_romaneio(
             )
         
         # ===== CRIAR OU PEGAR SESSÃO =====
-        # Se é primeira importação, criar nova sessão
-        # Se não, verificar se existe sessão ativa para continuar
-        
-        # Por enquanto: sempre criar nova ou procurar sessão ativa
+        # Usa APENAS sessão explicitamente informada (para "+ Adicionar Romaneio") ou a sessão
+        # atualmente em foco (get_current_session). Nunca faz fallback para sessões antigas
+        # fora de foco/canceladas (evita misturar romaneio cancelado com novo romaneio).
         from bot_multidelivery.session import session_manager
-        active_session = session_manager.get_active_session()
-        
-        if active_session and not active_session.is_finalized:
-            session = active_session
+        target_session = None
+        if not new_session:
+            if session_id:
+                cand = session_manager.get_session(session_id)
+                if cand and not cand.is_finalized:
+                    target_session = cand
+            else:
+                cand = session_manager.get_current_session()
+                if cand and not cand.is_finalized:
+                    target_session = cand
+
+        if target_session is not None:
+            session = target_session
             session_id = session.session_id
-            logger.info(f"📝 Continuando sessão existente: {session_id}")
+            logger.info(f"📝 Continuando sessão em foco: {session_id}")
         else:
-            # Criar nova - TRUNCAR session_name para máximo 50 caracteres (limitação do banco)
-            # TODO: Remover limite após migration do banco de 50 para 200
+            # Criar nova sessão limpa - TRUNCAR session_name para máximo 50 caracteres
             filename = file.filename if file else "Manual"
             session_name = f"Romaneio: {filename}"
             if len(session_name) > 50:
-                session_name = session_name[:47] + "..."  # Truncar e adicionar elipsis
+                session_name = session_name[:47] + "..."
             
             session = DailySession(
                 session_name=session_name,
@@ -226,7 +238,7 @@ async def import_romaneio(
                 route_value=route_value or 0.0
             )
             session_id = session.session_id
-            logger.info(f"🆕 Nova sessão criada: {session_id}")
+            logger.info(f"🆕 Nova sessão limpa criada: {session_id}")
         
         # ===== CONVERTER ENDEREÇOS EM PONTOS DE ENTREGA =====
         delivery_points = []
@@ -324,6 +336,14 @@ async def import_romaneio(
 
             delivery_points.append(point)
         
+        # ===== DETECTAR PINOS SUSPEITOS (OUTLIERS DE GEOCODIFICAÇÃO) =====
+        suspicious_pins = detect_suspicious_pins(delivery_points)
+        if suspicious_pins:
+            logger.warning(
+                f"⚠️ {len(suspicious_pins)} pino(s) suspeito(s) detectado(s) na importação do romaneio {rom_id}: "
+                + ", ".join(f"{s['address']} (~{s['deviation_m']}m)" for s in suspicious_pins[:5])
+            )
+
         # ===== ADICIONAR À SESSÃO =====
         rom = Romaneio(
             id=rom_id,
@@ -347,6 +367,8 @@ async def import_romaneio(
             "session_total_packages": sum(len(r.points) for r in session.romaneios),
             "route_value": session.route_value,
             "imported_romaneios": len(session.romaneios),
+            "suspicious_pins_count": len(suspicious_pins),
+            "suspicious_pins": suspicious_pins,
             "message": f"Importado com sucesso: {len(addresses)} endereços"
         }
     
@@ -440,11 +462,19 @@ async def delete_session(session_id: str, force: bool = False):
 
 
 @router.post("/{session_id}/reoptimize")
-async def reoptimize_session(session_id: str, num_deliverers: int = None):
+async def reoptimize_session(
+    session_id: str,
+    num_deliverers: int = None,
+    vehicle: str = "bike",
+    strategy: str = "loop",
+    balance_mode: str = "equal",
+    base_lat: Optional[float] = None,
+    base_lng: Optional[float] = None,
+):
     """
-    Re-otimiza a divisão e rotas para a sessão.
+    Re-otimiza a divisão e rotas para a sessão usando o otimizador unificado
+    (`optimize_subroute_points`).
     Se `num_deliverers` for informado, usa esse valor, senão usa `session.num_deliverers`.
-    Retorna resumo das novas rotas geradas.
     """
     try:
         session = session_manager.get_session(session_id)
@@ -464,20 +494,56 @@ async def reoptimize_session(session_id: str, num_deliverers: int = None):
 
         from bot_multidelivery.clustering import TerritoryDivider
         from bot_multidelivery.session import Route as SessionRoute
+        from bot_multidelivery.services.subroute_optimizer import optimize_subroute_points, normalize_vehicle
+        from bot_multidelivery.routers.logistic import _resolve_and_persist_base
+        from bot_multidelivery.colors import get_color_for_index
         import uuid
 
-        # Para entregas a pé, o modo 'pedestrian' usa distância em linha reta (Haversine)
-        # e garante o balanceamento 50/50.
-        routing_mode = "pedestrian"
-        divider = TerritoryDivider(session.base_lat or 0.0, session.base_lng or 0.0, mode=routing_mode)
-        clusters = divider.divide_into_clusters(all_points, k=k)
+        vehicle_clean = normalize_vehicle(vehicle)
+        strategy_clean = (strategy or "loop").strip().lower()
+        if strategy_clean not in ("street", "loop"):
+            strategy_clean = "loop"
+        balance_mode_clean = (balance_mode or "equal").strip().lower()
+        if balance_mode_clean not in ("equal", "lighter_far"):
+            balance_mode_clean = "equal"
+        is_loop = (strategy_clean == "loop")
+
+        resolved_lat, resolved_lng = _resolve_and_persist_base(
+            session,
+            req_lat=base_lat,
+            req_lng=base_lng,
+            points=all_points,
+        )
+
+        divider = TerritoryDivider(resolved_lat, resolved_lng, mode=vehicle_clean)
+        clusters = divider.divide_into_clusters(
+            all_points,
+            k=k,
+            strategy=strategy_clean,
+            balance_mode=balance_mode_clean,
+        )
 
         new_routes = []
-        colors = ['#FF4444', '#44FF44', '#4444FF', '#FFD700', '#FF69B4']
         for i, cluster in enumerate(clusters):
-            optimized = divider.optimize_cluster_route(cluster)
-            route = SessionRoute(id=str(uuid.uuid4()), cluster=cluster, color=colors[i % len(colors)])
-            route.optimized_order = optimized
+            opt = await optimize_subroute_points(
+                cluster.points,
+                resolved_lat,
+                resolved_lng,
+                vehicle=vehicle_clean,
+                return_to_base=is_loop,
+            )
+            route = SessionRoute(
+                id=f"{session.session_id}_ROTA_{cluster.id + 1}_{uuid.uuid4().hex[:6]}",
+                cluster=cluster,
+                color=get_color_for_index(i),
+                optimized_order=opt["ordered_points"],
+                vehicle=opt["vehicle"],
+                return_to_base=is_loop,
+                distance_km=opt["distance_km"],
+                estimated_duration_min=opt["estimated_duration_min"],
+                unique_stops_count=opt["unique_stops_count"],
+                route_geometry=opt["geometry"],
+            )
             new_routes.append(route)
 
         # PRESERVAR ATRIBUIÇÕES: tenta mapear entregadores antigos para novos clusters
@@ -536,3 +602,76 @@ async def reoptimize_session(session_id: str, num_deliverers: int = None):
     except Exception as e:
         logger.error(f"❌ Erro ao reotimizar: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+class RemovePackagesInput(BaseModel):
+    session_id: str
+    package_ids: List[str]
+
+
+@router.get("/session/{session_id}/packages")
+async def list_session_packages(session_id: str):
+    """Lista todos os pacotes importados na sessão para revisão e exclusão antes da quebra."""
+    session = session_manager.get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Sessão não encontrada")
+
+    items = []
+    for rom in session.romaneios:
+        for p in rom.points:
+            items.append({
+                "package_id": p.package_id,
+                "romaneio_id": rom.id,
+                "romaneio_name": rom.filename,
+                "address": p.address,
+                "bairro": getattr(p, "bairro", "") or "",
+                "cep": getattr(p, "cep", "") or "",
+                "lat": getattr(p, "lat", 0.0) or 0.0,
+                "lng": getattr(p, "lng", 0.0) or 0.0,
+            })
+
+    return {
+        "session_id": session_id,
+        "total_packages": len(items),
+        "packages": items,
+    }
+
+
+@router.post("/remove-packages")
+async def remove_session_packages(data: RemovePackagesInput):
+    """Remove pacotes específicos (ex.: devolução/cancelamento) do romaneio e das rotas."""
+    session = session_manager.get_session(data.session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Sessão não encontrada")
+
+    target_ids = {str(pid).strip() for pid in (data.package_ids or []) if str(pid).strip()}
+    if not target_ids:
+        raise HTTPException(status_code=400, detail="Nenhum pacote informado para exclusão")
+
+    removed_count = 0
+    for rom in session.romaneios:
+        before = len(rom.points)
+        rom.points = [p for p in rom.points if str(getattr(p, "package_id", "")) not in target_ids]
+        removed_count += before - len(rom.points)
+
+    # Também remove das rotas caso já tenham sido geradas
+    for route in (session.routes or []):
+        if route.optimized_order:
+            route.optimized_order = [
+                p for p in route.optimized_order if str(getattr(p, "package_id", "")) not in target_ids
+            ]
+        if route.cluster and route.cluster.points:
+            route.cluster.points = [
+                p for p in route.cluster.points if str(getattr(p, "package_id", "")) not in target_ids
+            ]
+        if route.delivered_packages:
+            route.delivered_packages = [pid for pid in route.delivered_packages if str(pid) not in target_ids]
+
+    session_manager.save_session(session)
+
+    remaining = sum(len(rom.points) for rom in session.romaneios)
+    return {
+        "status": "success",
+        "removed_count": removed_count,
+        "total_packages": remaining,
+    }

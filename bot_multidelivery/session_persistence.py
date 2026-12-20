@@ -287,7 +287,9 @@ class SessionStore:
                             } for p in r.optimized_order
                         ],
                         'delivered_packages': r.delivered_packages,
-                        'map_file': r.map_file
+                        'map_file': r.map_file,
+                        'vehicle': getattr(r, 'vehicle', 'bike') or 'bike',
+                        'return_to_base': bool(getattr(r, 'return_to_base', False)),
                     } for r in session.routes
                 ]
             }
@@ -446,7 +448,9 @@ class SessionStore:
                 color=r_data.get('color', '#667eea'),
                 optimized_order=optimized,
                 delivered_packages=r_data.get('delivered_packages', []),
-                map_file=r_data.get('map_file')
+                map_file=r_data.get('map_file'),
+                vehicle=r_data.get('vehicle', 'bike') or 'bike',
+                return_to_base=bool(r_data.get('return_to_base', False)),
             )
             routes.append(route)
         

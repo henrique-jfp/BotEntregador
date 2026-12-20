@@ -14,9 +14,29 @@ delete L.Icon.Default.prototype._getIconUrl;
 /**
  * Cria ícone numérico para marcador
  */
-const createNumberIcon = (number, color) => {
+const createNumberIcon = (number, color, packagesCount = 1) => {
+  const pkgBadge = packagesCount > 1
+    ? `<span style="
+        position: absolute;
+        top: -7px;
+        right: -8px;
+        min-width: 17px;
+        height: 17px;
+        padding: 0 4px;
+        border-radius: 999px;
+        background: #F59E0B;
+        color: #0F172A;
+        font-weight: 900;
+        font-size: 10px;
+        line-height: 15px;
+        text-align: center;
+        border: 1.5px solid #FFFFFF;
+        box-shadow: 0 1px 4px rgba(0,0,0,0.35);
+      ">${packagesCount}</span>`
+    : '';
   return L.divIcon({
     html: `<div style="
+      position: relative;
       background: ${color};
       color: white;
       width: 28px;
@@ -25,11 +45,11 @@ const createNumberIcon = (number, color) => {
       display: flex;
       align-items: center;
       justify-content: center;
-      font-weight: bold;
+      font-weight: 900;
       font-size: 12px;
-      border: 3px solid white;
+      border: 2.5px solid white;
       box-shadow: 0 2px 6px rgba(0,0,0,0.35);
-    ">${number}</div>`,
+    ">${number}${pkgBadge}</div>`,
     iconSize: [28, 28],
     iconAnchor: [14, 14],
     className: ''
@@ -64,27 +84,38 @@ const createBaseIcon = () => {
 const GeometryRoute = ({ geometry, points, baseLat, baseLng, color }) => {
   const map = useMap();
   const polylineRef = useRef(null);
-  // Se geometry vier como GeoJSON (Feature/LineString)
+
+  // Extrai coordenadas [lat, lng] tanto de GeoJSON LineString quanto de arrays [lat, lng] ou [lng, lat]
   let routeCoords = [];
-  if (geometry && Array.isArray(geometry)) {
-    // Espera array de [lat, lng] ou [lng, lat]
-    if (geometry.length > 0 && Array.isArray(geometry[0])) {
-      // Detecta se está em [lat, lng] ou [lng, lat]
-      if (geometry[0][0] > 0 && geometry[0][0] <= 90) {
-        // Provavelmente [lat, lng]
-        routeCoords = geometry;
-      } else {
-        // Provavelmente [lng, lat]
-        routeCoords = geometry.map(([lng, lat]) => [lat, lng]);
-      }
+  const rawCoords =
+    geometry && !Array.isArray(geometry) && Array.isArray(geometry.coordinates)
+      ? geometry.coordinates
+      : Array.isArray(geometry)
+      ? geometry
+      : null;
+
+  if (rawCoords && rawCoords.length > 0 && Array.isArray(rawCoords[0])) {
+    const isGeoJson = geometry && !Array.isArray(geometry) && Array.isArray(geometry.coordinates);
+    if (isGeoJson) {
+      routeCoords = rawCoords
+        .filter((c) => Array.isArray(c) && c.length >= 2)
+        .map(([lng, lat]) => [Number(lat), Number(lng)]);
+    } else {
+      // Array direto: detecta se [0] parece longitude (ex: <-34 ou >10) vs latitude
+      const [firstA, firstB] = rawCoords[0];
+      const looksLikeLngLat = Math.abs(Number(firstA)) > 34 && Math.abs(Number(firstB)) <= 34;
+      routeCoords = looksLikeLngLat
+        ? rawCoords.map(([lng, lat]) => [Number(lat), Number(lng)])
+        : rawCoords.map(([lat, lng]) => [Number(lat), Number(lng)]);
     }
   }
-  // Fallback: desenha linha simples base->pontos->base
-  if (!routeCoords || routeCoords.length === 0) {
+
+  // Fallback caso não haja geometria do backend
+  if (!routeCoords || routeCoords.length < 2) {
+    const hasBase = baseLat && baseLng && Math.abs(Number(baseLat)) > 0.01 && Math.abs(Number(baseLng)) > 0.01;
     routeCoords = [
-      [baseLat, baseLng],
-      ...points.map(p => [p.lat, p.lng]),
-      [baseLat, baseLng]
+      ...(hasBase ? [[baseLat, baseLng]] : []),
+      ...points.map((p) => [p.lat, p.lng]),
     ];
   }
   useEffect(() => {
@@ -220,27 +251,31 @@ export default function RoutePreviewMap({
         </Marker>
 
         {/* Marcadores dos pontos de entrega */}
-        {validPoints.map((point, idx) => (
+        {validPoints.map((point, idx) => {
+          const orderNum = point.index || idx + 1;
+          const pkgCount = Number(point.packages_count || (point.packages?.length || 1));
+          return (
           <Marker
             key={idx}
             position={[point.lat, point.lng]}
-            icon={createNumberIcon(idx + 1, color)}
+            icon={createNumberIcon(orderNum, color, pkgCount)}
           >
             <Popup>
               <div className="text-sm min-w-max">
-                <strong className="text-base">Parada {idx + 1}</strong>
+                <strong className="text-base">Parada #{orderNum}</strong>
                 <p className="text-gray-600 mt-1">{point.address || 'Endereço'}</p>
-                {point.packages && point.packages.length > 0 && (
+                {pkgCount > 1 && (
                   <div className="mt-2 pt-2 border-t border-gray-200">
-                    <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-blue-100 text-blue-800">
-                      📦 {point.packages.length} pacote{point.packages.length !== 1 ? 's' : ''}
+                    <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-900">
+                      📦 {pkgCount} pacotes neste endereço
                     </span>
                   </div>
                 )}
               </div>
             </Popup>
           </Marker>
-        ))}
+          );
+        })}
       </MapContainer>
     </div>
   );

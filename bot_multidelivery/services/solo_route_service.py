@@ -17,6 +17,18 @@ from typing import Dict, List, Optional, Tuple
 from bot_multidelivery.database import SoloRouteDB, db_manager
 from bot_multidelivery.services.geocoding_service import geocoding_service
 from bot_multidelivery.services.osrm_service import OSRMClient
+from bot_multidelivery.services.google_routes_service import (
+    compute_google_matrix_async,
+    compute_google_route_async,
+    refine_tsp_order_or_opt,
+)
+from bot_multidelivery.services.route_engine import (
+    build_vehicle_matrices,
+    compute_path_metrics,
+    service_minutes,
+)
+from bot_multidelivery.services.street_sequencer import sequence_stops_by_street
+from bot_multidelivery.utils.address_normalizer import normalize_stop_key
 
 logger = logging.getLogger(__name__)
 
@@ -122,11 +134,14 @@ def _solve_tsp_order(
                 end_node = manager.IndexToNode(idx)
                 if not use_dummy_end and end_node not in order:
                     order.append(end_node)
-                return order
+                if end_idx is not None and end_idx == start_idx:
+                    closed = refine_tsp_order_or_opt(order + [start_idx], cost_matrix, fixed_end=True)
+                    return closed[:-1] if len(closed) > 1 and closed[-1] == start_idx else closed
+                return refine_tsp_order_or_opt(order, cost_matrix, fixed_end=(end_idx is not None))
         except Exception as e:
             logger.warning(f"⚠️ OR-Tools falhou no solo_route, usando fallback guloso+2opt: {e}")
 
-    # Fallback Nearest Neighbor + 2-opt caso OR-Tools não encontre
+    # Fallback Nearest Neighbor + Or-Opt/2-opt caso OR-Tools não encontre
     middle = [i for i in range(n) if i != start_idx and i != end_idx]
     order = [start_idx]
     curr = start_idx
@@ -138,7 +153,10 @@ def _solve_tsp_order(
         curr = nxt
     if end_idx is not None and end_idx != start_idx:
         order.append(end_idx)
-    return order
+    if end_idx is not None and end_idx == start_idx:
+        closed = refine_tsp_order_or_opt(order + [start_idx], cost_matrix, fixed_end=True)
+        return closed[:-1] if len(closed) > 1 and closed[-1] == start_idx else closed
+    return refine_tsp_order_or_opt(order, cost_matrix, fixed_end=(end_idx is not None))
 
 
 async def _geocode_one(address: str, lat: Optional[float] = None, lng: Optional[float] = None) -> Dict:
@@ -180,6 +198,8 @@ async def create_optimized_solo_route(
                     "lng": item.get("lng"),
                     "bairro": item.get("bairro") or "",
                     "cep": item.get("cep") or "",
+                    "packages_count": int(item.get("packages_count") or 1),
+                    "tracking_codes": list(item.get("tracking_codes") or []),
                 })
         elif isinstance(item, str) and item.strip():
             clean_stops.append({"address": item.strip(), "lat": None, "lng": None, "bairro": "", "cep": ""})
@@ -218,6 +238,33 @@ async def create_optimized_solo_route(
             "Nenhum endereço de parada pôde ser localizado. Tente incluir rua, número e bairro/cidade."
         )
 
+    # Agrupa paradas no mesmo endereço/número (ex.: entrada manual/voz duplicada ou Shopee)
+    merged_map: Dict[str, Dict] = {}
+    merged_stops: List[Dict] = []
+    for pt in geocoded_stops:
+        s_key = normalize_stop_key(pt["address"], pt["lat"], pt["lng"])
+        if s_key in merged_map:
+            existing = merged_map[s_key]
+            existing["packages_count"] += int(pt.get("packages_count") or 1)
+            for tc in pt.get("tracking_codes") or []:
+                tc_clean = str(tc).strip()
+                if tc_clean and tc_clean not in existing["tracking_codes"]:
+                    existing["tracking_codes"].append(tc_clean)
+        else:
+            entry = dict(pt)
+            entry["tracking_codes"] = [str(c).strip() for c in (pt.get("tracking_codes") or []) if str(c).strip()]
+            entry["packages_count"] = max(int(pt.get("packages_count") or 1), len(entry["tracking_codes"]) or 1)
+            merged_map[s_key] = entry
+            merged_stops.append(entry)
+
+    # Garante códigos individuais quando houver 2+ pacotes sem código de rastreio (entrada manual/voz)
+    for entry in merged_stops:
+        pkg_n = max(int(entry.get("packages_count") or 1), len(entry["tracking_codes"]))
+        entry["packages_count"] = pkg_n
+        while len(entry["tracking_codes"]) < pkg_n:
+            entry["tracking_codes"].append(f"Pacote #{len(entry['tracking_codes']) + 1}")
+    geocoded_stops = merged_stops
+
     end_pt = None
     if return_to_start:
         end_pt = dict(start_pt)
@@ -235,35 +282,20 @@ async def create_optimized_solo_route(
 
     coords_list: List[Tuple[float, float]] = [(n["lat"], n["lng"]) for n in nodes]
 
-    # 3. Matriz real de tempo e distância via OSRM conforme o veículo (bike vs car)
-    osrm = _get_osrm_client(vehicle_clean)
-    matrix_res = await osrm.get_distance_matrix_async(coords_list)
+    # 3. Matriz real (Google Routes para carro / OSRM foot para bike) + Sequenciador por Ruas (zigue-zague)
+    dur_sec, dist_m, _ = await build_vehicle_matrices(coords_list, vehicle_clean)
+    stop_node_indices = [i for i in range(1, len(nodes)) if i != end_idx]
 
-    dist_km = matrix_res.distances_km
-    dur_min = matrix_res.durations_min
-
-    # Se fallback Haversine foi usado, estima duração coerente com o veículo (bike ~14 km/h, car ~26 km/h urbano)
-    if not dur_min or matrix_res.fallback_used:
-        speed_kmh = 14.0 if vehicle_clean == "bike" else 26.0
-        dur_min = [
-            [(dist_km[i][j] / speed_kmh) * 60.0 for j in range(len(nodes))]
-            for i in range(len(nodes))
-        ]
-
-    # Custo combinado: prioriza menor tempo (segundos) + peso de distância (metros * 0.25) para menor KM
-    cost_matrix = [
-        [
-            int(round(dur_min[i][j] * 60.0 * 10 + dist_km[i][j] * 1000.0 * 0.25))
-            for j in range(len(nodes))
-        ]
-        for i in range(len(nodes))
-    ]
-
-    # 4. Resolver TSP
-    order = _solve_tsp_order(cost_matrix, start_idx=0, end_idx=end_idx)
-
-    # Extrair apenas as paradas intermediárias na ordem otimizada
-    stop_indices = [idx for idx in order if idx != 0 and idx != end_idx]
+    # 4. Resolver ordem por trechos de rua (dois lados juntos, sem voltas desnecessárias)
+    stop_indices = sequence_stops_by_street(
+        nodes,
+        stop_node_indices,
+        dur_sec,
+        dist_m,
+        vehicle=vehicle_clean,
+        start_node=0,
+        end_node=end_idx,
+    )
 
     ordered_stops = []
     for seq, node_idx in enumerate(stop_indices, start=1):
@@ -292,33 +324,15 @@ async def create_optimized_solo_route(
     if end_pt is not None:
         full_path_coords.append((end_pt["lat"], end_pt["lng"]))
 
-    geom_res = await osrm.get_route_geometry_async(full_path_coords)
-    total_distance_km = round(float(geom_res.distance_km or 0.0), 2)
-    raw_travel_min = float(geom_res.duration_min or 0.0)
-    if geom_res.fallback_used or total_distance_km <= 0:
-        total_distance_km = round(
-            sum(_haversine_km(full_path_coords[i], full_path_coords[i + 1]) * 1.25 for i in range(len(full_path_coords) - 1)),
-            2,
-        )
-        speed_kmh = 13.0 if vehicle_clean == "bike" else 18.0
-        raw_travel_min = (total_distance_km / speed_kmh) * 60.0
-    elif vehicle_clean == "bike":
-        # Perfil 'foot' retorna duração a pé (~5 km/h); recalibra para bike urbana (~13 km/h com semáforos)
-        raw_travel_min = (total_distance_km / 13.0) * 60.0
-    else:
-        # Carro em área urbana (trânsito + semáforos + manobra): aplica fator urbano 1.45x sobre OSRM livre
-        raw_travel_min = raw_travel_min * 1.45
+    metrics = await compute_path_metrics(full_path_coords, vehicle_clean)
+    total_distance_km = metrics["distance_km"]
+    raw_travel_min = metrics["travel_min"]
+    route_geometry_final = metrics["geometry"] or []
 
-    # Tempo realista de serviço nas entregas (estacionar, portaria, entrega e baixa)
+    # Tempo realista de serviço nas entregas (3 min por parada + pacotes extras no mesmo prédio)
     num_stops = len(ordered_stops)
     total_packages = sum(int(s.get("packages_count") or 1) for s in ordered_stops)
-    extra_packages = max(0, total_packages - num_stops)
-    if vehicle_clean == "bike":
-        service_min = (num_stops * 1.6) + (extra_packages * 0.30)
-    else:
-        service_min = (num_stops * 2.2) + (extra_packages * 0.35)
-
-    total_duration_min = round(raw_travel_min + service_min, 1)
+    total_duration_min = round(raw_travel_min + service_minutes(num_stops, total_packages), 1)
 
     now = datetime.now()
     vehicle_label = "Bike" if vehicle_clean == "bike" else "Carro"
@@ -336,7 +350,7 @@ async def create_optimized_solo_route(
         "end_lat": end_pt["lat"] if end_pt else None,
         "end_lng": end_pt["lng"] if end_pt else None,
         "stops": ordered_stops,
-        "route_geometry": geom_res.geometry if geom_res and geom_res.geometry else None,
+        "route_geometry": route_geometry_final or None,
         "total_distance_km": total_distance_km,
         "total_duration_min": total_duration_min,
         "actual_duration_min": None,
@@ -350,12 +364,47 @@ async def create_optimized_solo_route(
         "completed_at": None,
         "failed_addresses": failed_addresses,
     }
+    route_dict.update(_compute_solo_package_counts(ordered_stops))
 
     _save_solo_route(route_dict)
     return route_dict
 
 
+def _compute_solo_package_counts(stops: List[Dict]) -> Dict[str, int]:
+    """Calcula total, entregues e falhas a nível de PACOTES individuais (Shopee e agrupados)."""
+    total_pkgs = 0
+    delivered_pkgs = 0
+    failed_pkgs = 0
+    for s in (stops or []):
+        codes = [str(c).strip() for c in (s.get("tracking_codes") or []) if str(c).strip()]
+        pkg_count = max(int(s.get("packages_count") or 1), len(codes), 1)
+        total_pkgs += pkg_count
+
+        pkg_statuses = s.get("package_statuses") or {}
+        if codes and isinstance(pkg_statuses, dict) and pkg_statuses:
+            for code in codes:
+                st = (pkg_statuses.get(code) or {}).get("status") or (s.get("status") or "pending")
+                if st == "delivered":
+                    delivered_pkgs += 1
+                elif st == "failed":
+                    failed_pkgs += 1
+        else:
+            st = s.get("status") or "pending"
+            if st == "delivered":
+                delivered_pkgs += pkg_count
+            elif st == "failed":
+                failed_pkgs += pkg_count
+
+    return {
+        "total_packages_count": total_pkgs,
+        "delivered_packages_count": delivered_pkgs,
+        "failed_packages_count": failed_pkgs,
+    }
+
+
 def _row_to_dict(row: SoloRouteDB) -> Dict:
+    stops = row.stops or []
+    pkg_counts = _compute_solo_package_counts(stops)
     return {
         "id": row.id,
         "name": row.name,
@@ -367,14 +416,15 @@ def _row_to_dict(row: SoloRouteDB) -> Dict:
         "end_address": row.end_address,
         "end_lat": row.end_lat,
         "end_lng": row.end_lng,
-        "stops": row.stops or [],
+        "stops": stops,
         "route_geometry": row.route_geometry,
         "total_distance_km": row.total_distance_km or 0.0,
         "total_duration_min": row.total_duration_min or 0.0,
         "actual_duration_min": getattr(row, "actual_duration_min", None),
-        "total_stops": row.total_stops or len(row.stops or []),
+        "total_stops": row.total_stops or len(stops),
         "delivered_count": row.delivered_count or 0,
         "failed_count": row.failed_count or 0,
+        **pkg_counts,
         "revenue_value": getattr(row, "revenue_value", None),
         "cost_value": getattr(row, "cost_value", None),
         "created_at": row.created_at.isoformat() if row.created_at else None,
@@ -537,6 +587,16 @@ def update_solo_stop_status(
             if notes is not None:
                 s["notes"] = notes
             s["completed_at"] = datetime.now().isoformat() if status in ("delivered", "failed") else None
+            # Sincroniza status individual de todos os códigos do prédio
+            codes = [str(c).strip() for c in (s.get("tracking_codes") or []) if str(c).strip()]
+            if codes:
+                s["package_statuses"] = {
+                    code: {
+                        "status": status,
+                        "failure_reason": failure_reason if status == "failed" else None,
+                    }
+                    for code in codes
+                }
             found = True
             break
 
@@ -551,9 +611,127 @@ def update_solo_stop_status(
     route["delivered_count"] = delivered
     route["failed_count"] = failed
     route["all_stops_done"] = all_done
+    route.update(_compute_solo_package_counts(stops))
     # Nota: não fecha status='completed' automaticamente aqui para permitir
     # que o fluxo de fechamento financeiro (valor recebido + custo) salve tudo junto via /finish.
 
+    _save_solo_route(route)
+    return route
+
+
+def update_solo_package_status(
+    route_id: str,
+    stop_index: int,
+    tracking_code: str,
+    status: str,
+    failure_reason: Optional[str] = None,
+) -> Optional[Dict]:
+    """Marca um pacote individual (tracking_code) dentro de uma parada com múltiplos pacotes."""
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+
+    now_iso = datetime.now().isoformat()
+    if status in ("delivered", "failed") and not route.get("started_at"):
+        route["started_at"] = now_iso
+
+    clean_code = str(tracking_code or "").strip()
+    stops = list(route.get("stops") or [])
+    found = False
+    for s in stops:
+        if int(s.get("index", 0)) == int(stop_index):
+            codes = [str(c).strip() for c in (s.get("tracking_codes") or []) if str(c).strip()]
+            if clean_code not in codes:
+                return None
+            pkg_statuses = dict(s.get("package_statuses") or {})
+            base_status = s.get("status") or "pending"
+            for c in codes:
+                if c not in pkg_statuses:
+                    pkg_statuses[c] = {"status": base_status, "failure_reason": s.get("failure_reason")}
+            pkg_statuses[clean_code] = {
+                "status": status,
+                "failure_reason": failure_reason if status == "failed" else None,
+            }
+            s["package_statuses"] = pkg_statuses
+
+            # Recalcula status agregado da parada
+            st_list = [pkg_statuses[c]["status"] for c in codes]
+            if any(x == "pending" for x in st_list):
+                s["status"] = "pending"
+                s["failure_reason"] = None
+            elif any(x == "delivered" for x in st_list):
+                s["status"] = "delivered"
+                s["failure_reason"] = None
+                s["completed_at"] = now_iso
+            else:
+                s["status"] = "failed"
+                s["failure_reason"] = failure_reason or next(
+                    (pkg_statuses[c].get("failure_reason") for c in codes if pkg_statuses[c].get("failure_reason")),
+                    "Insucesso",
+                )
+                s["completed_at"] = now_iso
+            found = True
+            break
+
+    if not found:
+        return None
+
+    delivered = sum(1 for s in stops if s.get("status") == "delivered")
+    failed = sum(1 for s in stops if s.get("status") == "failed")
+    route["stops"] = stops
+    route["delivered_count"] = delivered
+    route["failed_count"] = failed
+    route["all_stops_done"] = len(stops) > 0 and (delivered + failed) >= len(stops)
+    route.update(_compute_solo_package_counts(stops))
+    _save_solo_route(route)
+    return route
+
+
+def mark_all_pending_solo_delivered(route_id: str) -> Optional[Dict]:
+    """Marca todas as paradas ainda pendentes da Rota Rápida como entregues (preservando insucessos)."""
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+
+    now_iso = datetime.now().isoformat()
+    if not route.get("started_at"):
+        route["started_at"] = now_iso
+
+    stops = list(route.get("stops") or [])
+    for s in stops:
+        if (s.get("status") or "pending") == "pending":
+            s["status"] = "delivered"
+            s["failure_reason"] = None
+            s["completed_at"] = now_iso
+            codes = [str(c).strip() for c in (s.get("tracking_codes") or []) if str(c).strip()]
+            if codes:
+                pkg_statuses = dict(s.get("package_statuses") or {})
+                for code in codes:
+                    cur = pkg_statuses.get(code)
+                    if not cur or cur.get("status") == "pending":
+                        pkg_statuses[code] = {"status": "delivered", "failure_reason": None}
+                s["package_statuses"] = pkg_statuses
+
+    delivered = sum(1 for s in stops if s.get("status") == "delivered")
+    failed = sum(1 for s in stops if s.get("status") == "failed")
+    route["stops"] = stops
+    route["delivered_count"] = delivered
+    route["failed_count"] = failed
+    route["all_stops_done"] = len(stops) > 0 and (delivered + failed) >= len(stops)
+    route.update(_compute_solo_package_counts(stops))
+    _save_solo_route(route)
+    return route
+
+
+def rename_solo_route(route_id: str, new_name: str) -> Optional[Dict]:
+    """Renomeia uma Rota Rápida (ativa ou no histórico)."""
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+    clean = (new_name or "").strip()
+    if not clean:
+        return None
+    route["name"] = clean
     _save_solo_route(route)
     return route
 
@@ -563,6 +741,7 @@ def finish_solo_route(
     name: Optional[str] = None,
     revenue_value: Optional[float] = None,
     cost_value: Optional[float] = None,
+    actual_duration_min: Optional[float] = None,
 ) -> Optional[Dict]:
     route = get_solo_route(route_id)
     if not route:
@@ -576,7 +755,9 @@ def finish_solo_route(
     now_iso = route.get("completed_at") or datetime.now().isoformat()
     route["status"] = "completed"
     route["completed_at"] = now_iso
-    if route.get("actual_duration_min") is None:
+    if actual_duration_min is not None and float(actual_duration_min) > 0:
+        route["actual_duration_min"] = round(float(actual_duration_min), 1)
+    elif route.get("actual_duration_min") is None:
         route["actual_duration_min"] = _compute_actual_duration_min(route.get("started_at"), now_iso)
     _save_solo_route(route)
     return route
@@ -670,7 +851,6 @@ async def edit_solo_route_stops(
     pending_stops = [s for s in stops if s.get("status") not in ("delivered", "failed")]
 
     vehicle_clean = "bike" if (route.get("vehicle") or "car").lower() == "bike" else "car"
-    osrm = _get_osrm_client(vehicle_clean)
 
     # Ponto de ancoragem para reotimizar as pendentes: última concluída ou início da rota
     if done_stops:
@@ -686,29 +866,31 @@ async def edit_solo_route_stops(
 
     ordered_pending = pending_stops
     if len(pending_stops) >= 2:
+        seq_nodes: List[Dict] = [{"address": "", "lat": anchor_lat, "lng": anchor_lng}] + [
+            {"address": s.get("address") or "", "lat": s["lat"], "lng": s["lng"]}
+            for s in pending_stops
+        ]
         nodes_coords: List[Tuple[float, float]] = [(anchor_lat, anchor_lng)] + [
             (s["lat"], s["lng"]) for s in pending_stops
         ]
         end_idx: Optional[int] = None
         if end_pt is not None:
+            seq_nodes.append({"address": "", "lat": end_pt[0], "lng": end_pt[1]})
             nodes_coords.append(end_pt)
             end_idx = len(nodes_coords) - 1
 
-        matrix_res = await osrm.get_distance_matrix_async(nodes_coords)
-        dist_km = matrix_res.distances_km
-        dur_min = matrix_res.durations_min
-        if not dur_min:
-            speed_kmh = 13.0 if vehicle_clean == "bike" else 18.0
-            dur_min = [[(d / speed_kmh) * 60.0 for d in row] for row in dist_km]
-
-        n_nodes = len(nodes_coords)
-        cost_matrix = [
-            [int(round((dur_min[i][j] * 60.0) * 0.6 + (dist_km[i][j] * 1000.0) * 0.4)) for j in range(n_nodes)]
-            for i in range(n_nodes)
-        ]
-        order = _solve_tsp_order(cost_matrix, start_idx=0, end_idx=end_idx)
-        stop_order = [i - 1 for i in order if i != 0 and i != end_idx]
-        ordered_pending = [pending_stops[i] for i in stop_order]
+        dur_sec, dist_m, _ = await build_vehicle_matrices(nodes_coords, vehicle_clean)
+        stop_node_indices = list(range(1, 1 + len(pending_stops)))
+        stop_order = sequence_stops_by_street(
+            seq_nodes,
+            stop_node_indices,
+            dur_sec,
+            dist_m,
+            vehicle=vehicle_clean,
+            start_node=0,
+            end_node=end_idx,
+        )
+        ordered_pending = [pending_stops[i - 1] for i in stop_order]
 
     final_stops = []
     for seq, st in enumerate(done_stops + ordered_pending, start=1):
@@ -723,33 +905,17 @@ async def edit_solo_route_stops(
     if end_pt is not None:
         full_path_coords.append(end_pt)
 
-    geom_res = await osrm.get_route_geometry_async(full_path_coords)
-    total_distance_km = round(float(geom_res.distance_km or 0.0), 2)
-    raw_travel_min = float(geom_res.duration_min or 0.0)
-    if geom_res.fallback_used or total_distance_km <= 0:
-        total_distance_km = round(
-            sum(_haversine_km(full_path_coords[i], full_path_coords[i + 1]) * 1.25 for i in range(len(full_path_coords) - 1)),
-            2,
-        )
-        speed_kmh = 13.0 if vehicle_clean == "bike" else 18.0
-        raw_travel_min = (total_distance_km / speed_kmh) * 60.0
-    elif vehicle_clean == "bike":
-        raw_travel_min = (total_distance_km / 13.0) * 60.0
-    else:
-        raw_travel_min = raw_travel_min * 1.45
+    metrics = await compute_path_metrics(full_path_coords, vehicle_clean)
+    total_distance_km = metrics["distance_km"]
+    raw_travel_min = metrics["travel_min"]
 
     num_stops = len(final_stops)
     total_packages = sum(int(s.get("packages_count") or 1) for s in final_stops)
-    extra_packages = max(0, total_packages - num_stops)
-    if vehicle_clean == "bike":
-        service_min = (num_stops * 1.6) + (extra_packages * 0.30)
-    else:
-        service_min = (num_stops * 2.2) + (extra_packages * 0.35)
 
     route["stops"] = final_stops
-    route["route_geometry"] = geom_res.geometry if geom_res and geom_res.geometry else route.get("route_geometry")
+    route["route_geometry"] = metrics["geometry"] or route.get("route_geometry")
     route["total_distance_km"] = total_distance_km
-    route["total_duration_min"] = round(raw_travel_min + service_min, 1)
+    route["total_duration_min"] = round(raw_travel_min + service_minutes(num_stops, total_packages), 1)
     route["total_stops"] = len(final_stops)
     route["delivered_count"] = sum(1 for s in final_stops if s.get("status") == "delivered")
     route["failed_count"] = sum(1 for s in final_stops if s.get("status") == "failed")

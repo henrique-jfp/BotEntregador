@@ -36,9 +36,21 @@ class RouteValueInput(BaseModel):
     value: float
     session_id: Optional[str] = None
 
+class SetBaseInput(BaseModel):
+    session_id: Optional[str] = None
+    base_address: Optional[str] = None
+    base_lat: float
+    base_lng: float
+
 class OptimizeInput(BaseModel):
     num_deliverers: int
     session_id: Optional[str] = None
+    vehicle: str = "bike"  # 'bike' (contramão) | 'car'
+    strategy: str = "loop"  # 'loop' | 'street'
+    balance_mode: str = "equal"  # 'equal' | 'lighter_far' (usado na estratégia 'loop')
+    base_lat: Optional[float] = None
+    base_lng: Optional[float] = None
+    base_address: Optional[str] = None
 
 class AssignRouteInput(BaseModel):
     route_id: str
@@ -49,12 +61,23 @@ class CreativeRouteInput(BaseModel):
     id: str
     color: str
     package_ids: List[str]
+    vehicle: Optional[str] = None
+    return_to_base: Optional[bool] = None
     assigned_to_telegram_id: Optional[int] = None
     assigned_to_name: Optional[str] = None
 
 class SaveCreativeRoutesInput(BaseModel):
     session_id: str
     routes: List[CreativeRouteInput]
+    vehicle: str = "bike"  # Padrão para toda a quebra; subrotas podem sobrescrever
+    return_to_base: bool = False  # Fechamento de laço padrão; subrotas podem sobrescrever
+    base_lat: Optional[float] = None
+    base_lng: Optional[float] = None
+    base_address: Optional[str] = None
+
+class ChangeRouteVehicleInput(BaseModel):
+    vehicle: str  # 'bike' | 'car'
+    return_to_base: Optional[bool] = None  # Se omitido, preserva o fechamento salvo na rota
 
 # ==================== SEPARATION ====================
 class SeparationScanInput(BaseModel):

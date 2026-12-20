@@ -1,7 +1,6 @@
 import { useState, useEffect } from 'react'
 import { LayoutDashboard, Package, Map as MapIcon, Users, RefreshCw, Navigation, Sparkles, Zap, TrendingUp, Award, Moon, Sun, Archive, Trash2, Laptop, LogOut, Bike, Car, MapPin, Clock, Play, BarChart3 } from 'lucide-react'
 import MapCircuitPremium from './pages/MapCircuitPremium.jsx'
-import MapRealtimeView from './components/MapRealtimeView'
 import TeamView from './TeamView'
 import RoteirizadorHub from './pages/RoteirizadorHub.jsx'
 import SeparationMode from './SeparationMode'
@@ -16,7 +15,6 @@ import LoginPage from './pages/LoginPage.jsx'
 import PwaControls from './components/PwaControls'
 import ProgressBar from './components/ProgressBar'
 import OfflineIndicator from './components/OfflineIndicator'
-import ZonaSulWarMap from './components/ZonaSulWarMap'
 import { useResponsive } from './hooks/useResponsive'
 import offlineSync from './services/offlineSync'
 
@@ -586,11 +584,11 @@ function App() {
       <div className="grid grid-cols-2 gap-3">
         <StatCard 
           icon={<MapIcon className="w-5 h-5" />}
-          label="Mapa / Rota"
-          value={routeInfo?.has_route ? 'Rota Ativa' : 'Abrir Mapa'}
+          label="Roteirizador"
+          value={routeInfo?.has_route ? 'Rota Ativa' : 'Abrir Rotas'}
           color="blue"
           isDisabled={false}
-          onClick={() => setActiveTab(routeInfo?.has_route ? 'routes' : 'map')}
+          onClick={() => setActiveTab(routeInfo?.has_route ? 'routes' : 'analysis')}
         />
       </div>
 
@@ -749,6 +747,7 @@ function App() {
                  <RoteirizadorHub
                    initialMode={activeTab === 'solo' ? 'rapida' : roteirizadorInitialMode}
                    onGoToHistory={() => setActiveTab('history')}
+                   onGoToSeparation={() => setActiveTab('separation')}
                  />
              </div>
         )
@@ -805,48 +804,6 @@ function App() {
         )
     }
 
-    if (activeTab === 'map') {
-      // 🗺️ REGRA DE OURO: Mostrar mapa global se for admin OU se não tiver rota específica (pré-separação)
-      if (roleInfo.role === 'admin' || !routeInfo?.has_route) {
-        return (
-          <div className="h-full overflow-y-auto">
-            <MapRealtimeView />
-          </div>
-        )
-      }
-
-      if (roleInfo.role === 'deliverer' && routeInfo?.has_route) {
-        return (
-          <div className="h-[calc(100vh-140px)] w-full rounded-2xl overflow-hidden shadow-glass border border-gray-200 dark:border-[#334155] relative">
-            <MapCircuitPremium stops={routeInfo?.stops || []} />
-          </div>
-        )
-      }
-
-      return (
-        <div className="card-premium">
-          <div className="empty-state">
-            <div className="empty-state-icon">
-              <MapIcon className="w-10 h-10 text-gray-400" />
-            </div>
-            <h3 className="empty-state-title">Mapa em tempo real</h3>
-            <p className="empty-state-description">
-              O mapa fica disponível quando houver uma sessão ativa com rotas otimizadas (não depende da separação).
-            </p>
-            <div className="flex flex-col gap-2 w-full max-w-xs">
-              <button 
-                onClick={() => setActiveTab('analysis')}
-                className="btn-primary flex items-center justify-center gap-2"
-              >
-                <Sparkles size={18} />
-                Criar Nova Sessão
-              </button>
-            </div>
-          </div>
-        </div>
-      )
-    }
-    
     if (activeTab === 'team') {
         return <TeamView />;
     }
@@ -857,10 +814,6 @@ function App() {
     
     if (activeTab === 'heatmap') {
         return <HeatmapView />;
-    }
-    
-    if (activeTab === 'map') {
-        return <MapsView />;
     }
 
     return (
@@ -925,7 +878,6 @@ function App() {
                 { id: 'operations', icon: <BarChart3 size={20} />, label: 'Análise Operação' },
                 { id: 'heatmap', icon: <TrendingUp size={20} />, label: 'Cérebro Geográfico' },
                 { id: 'separation', icon: <Navigation size={20} />, label: 'Separação' },
-                { id: 'map', icon: <MapIcon size={20} />, label: 'Mapa' },
                 { id: 'team', icon: <Users size={20} />, label: 'Equipe' },
                 { id: 'history', icon: <Archive size={20} />, label: 'Histórico' },
               ].map(item => (
@@ -1132,12 +1084,6 @@ function App() {
                 label="Cérebro" 
                 isActive={activeTab === 'heatmap'} 
                 onClick={() => setActiveTab('heatmap')} 
-              />
-              <TabButton 
-                icon={<MapIcon size={22} />} 
-                label="Mapas" 
-                isActive={activeTab === 'map'} 
-                onClick={() => setActiveTab('map')} 
               />
               <TabButton 
                 icon={<Navigation size={22} />} 

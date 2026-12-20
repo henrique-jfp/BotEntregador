@@ -21,7 +21,9 @@ from bot_multidelivery.services.solo_route_service import (
     get_active_solo_route,
     get_solo_route,
     list_solo_routes,
+    mark_all_pending_solo_delivered,
     start_solo_route,
+    update_solo_package_status,
     update_solo_stop_status,
 )
 
@@ -215,6 +217,7 @@ class FinishSoloRouteInput(BaseModel):
     name: Optional[str] = None
     revenue_value: Optional[float] = None
     cost_value: Optional[float] = None
+    actual_duration_min: Optional[float] = None
 
 
 def _normalize_addr_key(addr: str) -> str:
@@ -427,6 +430,37 @@ async def mark_solo_stop(route_id: str, stop_index: int, data: UpdateSoloStopInp
     return {"status": "success", "route": route}
 
 
+class UpdateSoloPackageInput(BaseModel):
+    tracking_code: str
+    status: str  # 'delivered' | 'failed' | 'pending'
+    failure_reason: Optional[str] = None
+
+
+@router.post("/{route_id}/stops/{stop_index}/package")
+async def mark_solo_package(route_id: str, stop_index: int, data: UpdateSoloPackageInput):
+    if data.status not in ("delivered", "failed", "pending"):
+        raise HTTPException(status_code=400, detail="Status inválido")
+    route = update_solo_package_status(
+        route_id=route_id,
+        stop_index=stop_index,
+        tracking_code=data.tracking_code,
+        status=data.status,
+        failure_reason=data.failure_reason,
+    )
+    if not route:
+        raise HTTPException(status_code=404, detail="Rota, parada ou código não encontrado")
+    return {"status": "success", "route": route}
+
+
+@router.post("/{route_id}/deliver-all-pending")
+async def deliver_all_pending_stops(route_id: str):
+    """Marca todas as paradas pendentes restantes como entregues de uma vez (mantendo insucessos)."""
+    route = mark_all_pending_solo_delivered(route_id)
+    if not route:
+        raise HTTPException(status_code=404, detail="Rota não encontrada")
+    return {"status": "success", "route": route}
+
+
 @router.post("/{route_id}/start")
 async def start_route(route_id: str):
     """Inicia a rota e começa a contar o tempo real de execução."""
@@ -443,6 +477,7 @@ async def finish_route(route_id: str, data: Optional[FinishSoloRouteInput] = Non
         name=data.name if data else None,
         revenue_value=data.revenue_value if data else None,
         cost_value=data.cost_value if data else None,
+        actual_duration_min=data.actual_duration_min if data else None,
     )
     if not route:
         raise HTTPException(status_code=404, detail="Rota não encontrada")

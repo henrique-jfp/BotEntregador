@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
-  ArrowLeft, CheckCircle2, XCircle, RotateCcw, Navigation, MapPin, ChevronDown, ChevronUp,
+  ArrowLeft, CheckCircle2, XCircle, RotateCcw, Navigation, MapPin, ChevronDown, ChevronUp, Package,
 } from 'lucide-react';
 import SoloRouteMap from './SoloRouteMap';
 import { fetchWithAuth } from '../api_client';
@@ -34,6 +34,8 @@ export default function SubrouteExecutor({
   const [failingStopId, setFailingStopId] = useState(null);
   const [showMap, setShowMap] = useState(true);
   const [selectedStopIndex, setSelectedStopIndex] = useState(null);
+  const [expandedStopPackages, setExpandedStopPackages] = useState({});
+  const [failingPkgKey, setFailingPkgKey] = useState(null);
 
   useEffect(() => {
     setCurrentRoute(route);
@@ -44,6 +46,9 @@ export default function SubrouteExecutor({
     return raw.map((s, idx) => ({
       index: s.index || idx + 1,
       id: s.package_id || s.id || String(idx + 1),
+      package_ids: s.package_ids || [s.package_id || s.id || String(idx + 1)],
+      packages_count: Number(s.packages_count || (s.package_ids ? s.package_ids.length : 1)),
+      packages: s.packages || [],
       address: s.address || '',
       bairro: s.bairro || '',
       cep: s.cep || '',
@@ -64,6 +69,21 @@ export default function SubrouteExecutor({
   const totalCount = stops.length;
   const doneCount = deliveredCount + failedCount;
   const progressPct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
+
+  // Contagem real de PACOTES (considerando múltiplos pacotes no mesmo prédio)
+  const totalPackagesCount = stops.reduce((acc, s) => acc + Math.max(s.packages_count || 1, s.packages?.length || 1), 0);
+  const deliveredPackagesCount = stops.reduce((acc, s) => {
+    if (s.packages && s.packages.length > 0) {
+      return acc + s.packages.filter((p) => p.status === 'delivered').length;
+    }
+    return acc + (s.status === 'delivered' ? (s.packages_count || 1) : 0);
+  }, 0);
+  const failedPackagesCount = stops.reduce((acc, s) => {
+    if (s.packages && s.packages.length > 0) {
+      return acc + s.packages.filter((p) => p.status === 'failed').length;
+    }
+    return acc + (s.status === 'failed' ? (s.packages_count || 1) : 0);
+  }, 0);
 
   // Adapta objeto para o SoloRouteMap reutilizar exatamente o mesmo mapa interativo
   const mapRouteAdapter = useMemo(() => ({
@@ -97,6 +117,7 @@ export default function SubrouteExecutor({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             package_id: String(stop.id),
+            package_ids: stop.package_ids,
             status,
             failure_reason: failureReason,
           }),
@@ -125,6 +146,66 @@ export default function SubrouteExecutor({
     }
   };
 
+  const handleMarkSinglePackage = async (stop, pkgId, status, failureReason = null) => {
+    setBusyStopId(pkgId);
+    try {
+      const res = await fetchWithAuth(
+        `/api/session/${sessionId}/routes/${currentRoute.route_id || currentRoute.id}/stop`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            package_id: String(pkgId),
+            status,
+            failure_reason: failureReason,
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Erro ao atualizar pacote');
+      setFailingPkgKey(null);
+      setCurrentRoute(data.route);
+      if (onRouteUpdated) onRouteUpdated(data.route, data.session_summary);
+      if (data.all_routes_completed) {
+        if (onAllRoutesCompleted) onAllRoutesCompleted(data.session_summary);
+      } else if (data.route_completed) {
+        if (onSubrouteCompleted) onSubrouteCompleted(data.route, data.session_summary);
+      }
+    } catch (err) {
+      alert(err.message || 'Falha ao salvar status do pacote');
+    } finally {
+      setBusyStopId(null);
+    }
+  };
+
+  const handleDeliverAllPending = async () => {
+    const pendingCnt = stops.filter((s) => s.status === 'pending').length
+    if (pendingCnt === 0) return
+    if (!window.confirm(`Marcar todas as ${pendingCnt} entrega(s) pendente(s) desta subrota como ENTREGUE?\n\n(Os insucessos já marcados serão mantidos.)`)) {
+      return
+    }
+    setBusyStopId('__all__')
+    try {
+      const res = await fetchWithAuth(
+        `/api/session/${sessionId}/routes/${currentRoute.route_id || currentRoute.id}/deliver-all-pending`,
+        { method: 'POST' }
+      )
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || 'Erro ao concluir pendentes')
+      setCurrentRoute(data.route)
+      if (onRouteUpdated) onRouteUpdated(data.route, data.session_summary)
+      if (data.all_routes_completed) {
+        if (onAllRoutesCompleted) onAllRoutesCompleted(data.session_summary)
+      } else if (data.route_completed) {
+        if (onSubrouteCompleted) onSubrouteCompleted(data.route, data.session_summary)
+      }
+    } catch (err) {
+      alert(err.message || 'Falha ao concluir entregas pendentes')
+    } finally {
+      setBusyStopId(null)
+    }
+  }
+
   return (
     <div className="space-y-4 pb-24 animate-fade-in">
       {/* Top Bar */}
@@ -147,12 +228,20 @@ export default function SubrouteExecutor({
         <div>
           <p className="text-xs font-bold text-gray-400 uppercase">{sessionName || 'Romaneio'}</p>
           <div className="flex items-center justify-between mt-1">
-            <h3 className="text-lg font-black text-gray-900 dark:text-white">
-              {doneCount}/{totalCount} pacotes ({progressPct}%)
-            </h3>
+            <div>
+              <h3 className="text-base sm:text-lg font-black text-gray-900 dark:text-white">
+                📦 {deliveredPackagesCount}/{totalPackagesCount} pacotes • 📍 {doneCount}/{totalCount} paradas ({progressPct}%)
+              </h3>
+              {(currentRoute?.distance_km > 0 || currentRoute?.estimated_duration_min) && (
+                <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                  {currentRoute.vehicle === 'car' ? '🚗 Carro' : '🚲 Bike'} • {Number(currentRoute.distance_km || 0).toFixed(1)} km
+                  {currentRoute.estimated_duration_min ? ` • ~${Math.round(currentRoute.estimated_duration_min)} min` : ''}
+                </p>
+              )}
+            </div>
             <div className="flex items-center gap-2 text-xs font-bold">
-              <span className="text-emerald-600">✓ {deliveredCount}</span>
-              <span className="text-red-500">✕ {failedCount}</span>
+              <span className="text-emerald-600">✓ {deliveredPackagesCount}</span>
+              <span className="text-red-500">✕ {failedPackagesCount}</span>
             </div>
           </div>
           <div className="w-full h-2.5 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden mt-2">
@@ -192,6 +281,7 @@ export default function SubrouteExecutor({
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-black uppercase tracking-wider bg-white/20 px-2.5 py-0.5 rounded-full">
               Próxima Parada #{nextPendingStop.index}
+              {nextPendingStop.packages_count > 1 ? ` • 📦 ${nextPendingStop.packages_count} pcts` : ''}
             </span>
             {nextPendingStop.bairro && (
               <span className="text-xs font-bold text-blue-100">{nextPendingStop.bairro}</span>
@@ -257,9 +347,22 @@ export default function SubrouteExecutor({
 
       {/* Lista Completa de Paradas */}
       <div className="space-y-2">
-        <h4 className="text-xs font-black uppercase text-gray-500 dark:text-gray-400 px-1">
-          Todas as Paradas ({totalCount})
-        </h4>
+        <div className="flex items-center justify-between gap-2 px-1">
+          <h4 className="text-xs font-black uppercase text-gray-500 dark:text-gray-400">
+            Todas as Paradas ({totalCount})
+          </h4>
+          {totalCount - doneCount > 0 && (
+            <button
+              type="button"
+              disabled={busyStopId === '__all__'}
+              onClick={handleDeliverAllPending}
+              className="inline-flex items-center gap-1 text-xs font-black text-[#10B981] hover:underline disabled:opacity-50"
+            >
+              <CheckCircle2 size={14} />
+              {busyStopId === '__all__' ? 'Concluindo...' : `Sucesso nas ${totalCount - doneCount} pendentes`}
+            </button>
+          )}
+        </div>
         {stops.map((stop) => {
           const isDone = stop.status === 'delivered';
           const isFailed = stop.status === 'failed';
@@ -293,6 +396,11 @@ export default function SubrouteExecutor({
                       {stop.address}
                     </p>
                     <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] text-gray-500">
+                      {stop.packages_count > 1 && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 font-black text-[10px]">
+                          📦 {stop.packages_count} pcts
+                        </span>
+                      )}
                       {stop.bairro && <span>{stop.bairro}</span>}
                       {isFailed && stop.failure_reason && (
                         <span className="text-red-600 font-bold">• {stop.failure_reason}</span>
@@ -353,6 +461,99 @@ export default function SubrouteExecutor({
                       {reason}
                     </button>
                   ))}
+                </div>
+              )}
+
+              {/* Lista Individual de Pacotes quando há 2+ pacotes no mesmo prédio */}
+              {stop.packages && stop.packages.length > 1 && (
+                <div className="mt-2 pt-2 border-t border-gray-100 dark:border-[#334155]">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setExpandedStopPackages((prev) => ({ ...prev, [stop.index]: !prev[stop.index] }));
+                    }}
+                    className="text-[11px] font-bold text-amber-600 dark:text-amber-400 flex items-center gap-1"
+                  >
+                    <Package size={12} />
+                    {expandedStopPackages[stop.index]
+                      ? `Ocultar ${stop.packages.length} pacotes individuais`
+                      : `Baixar individualmente (${stop.packages.length} pacotes)`}
+                  </button>
+
+                  {expandedStopPackages[stop.index] && (
+                    <div className="mt-2 space-y-1.5" onClick={(e) => e.stopPropagation()}>
+                      {stop.packages.map((pkg) => {
+                        const pkgDone = pkg.status === 'delivered';
+                        const pkgFail = pkg.status === 'failed';
+                        const pkgKey = `${stop.index}:${pkg.package_id}`;
+                        return (
+                          <div
+                            key={pkg.package_id}
+                            className="p-2 rounded-lg bg-gray-50 dark:bg-[#0F172A]/70 border border-gray-200 dark:border-[#334155] space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <span className={`text-xs font-mono font-bold ${pkgDone ? 'line-through text-emerald-600' : pkgFail ? 'text-rose-500' : 'text-gray-800 dark:text-gray-100'}`}>
+                                  {pkg.tracking_code || pkg.package_id}
+                                </span>
+                                {pkgFail && pkg.failure_reason && (
+                                  <span className="ml-2 text-[10px] font-bold text-rose-500">({pkg.failure_reason})</span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1 flex-shrink-0">
+                                {pkg.status === 'pending' ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={busyStopId === pkg.package_id}
+                                      onClick={() => handleMarkSinglePackage(stop, pkg.package_id, 'delivered')}
+                                      className="px-2 py-1 rounded bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 text-[10px] font-black"
+                                    >
+                                      ✓ Entregue
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busyStopId === pkg.package_id}
+                                      onClick={() => setFailingPkgKey(failingPkgKey === pkgKey ? null : pkgKey)}
+                                      className="px-2 py-1 rounded bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300 text-[10px] font-black"
+                                    >
+                                      ✕ Falhou
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={busyStopId === pkg.package_id}
+                                    onClick={() => handleMarkSinglePackage(stop, pkg.package_id, 'pending')}
+                                    className="p-1 rounded bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-300"
+                                    title="Voltar pacote para pendente"
+                                  >
+                                    <RotateCcw size={12} />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {failingPkgKey === pkgKey && (
+                              <div className="flex flex-wrap gap-1 pt-1">
+                                {FAILURE_REASONS.map((reason) => (
+                                  <button
+                                    key={reason}
+                                    type="button"
+                                    onClick={() => handleMarkSinglePackage(stop, pkg.package_id, 'failed', reason)}
+                                    className="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800"
+                                  >
+                                    {reason}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

@@ -4,7 +4,7 @@
  */
 
 // Bump this version to force clients to refresh cached assets on next load
-const CACHE_VERSION = 'v3.0.8-despachai-voice-notif';
+const CACHE_VERSION = 'v3.0.33-despachai-loop-street-fix';
 const CACHE_NAME = `despachai-${CACHE_VERSION}`;
 
 // Recursos estáticos para cache (sempre disponíveis offline)
@@ -89,6 +89,11 @@ self.addEventListener('fetch', (event) => {
 
   // Ignora requisições non-GET ou de outros domínios
   if (request.method !== 'GET' || !url.origin.includes(self.location.origin)) {
+    return;
+  }
+
+  // Redirecionamento para o app Waze: deixa o navegador seguir o 302 nativamente (sem interceptar)
+  if (url.pathname === '/api/waze/go') {
     return;
   }
 
@@ -319,19 +324,20 @@ self.addEventListener('push', (event) => {
 
 async function showActiveStopNotification(payload) {
   if (!payload || !payload.routeId || !payload.stopIndex) return;
-  const title = `Parada #${payload.stopIndex}/${payload.totalStops || '?'} • Despachaí`;
-  const body = payload.address || 'Próxima entrega';
+  const title = `📍 Parada #${payload.stopIndex}/${payload.totalStops || '?'} • Despachaí`;
+  const pkgInfo = payload.packagesCount > 1 ? ` (${payload.packagesCount} pcts)` : '';
+  const body = `${payload.address || 'Próxima entrega'}${pkgInfo}`;
   const options = {
     body,
     icon: '/despachai-192.png',
-    badge: '/despachai-192.png',
+    badge: '/badge-despachai.png',
     tag: 'despachai-active-stop',
     renotify: true,
     requireInteraction: true,
-    silent: true,
+    vibrate: [60],
     actions: [
-      { action: 'delivered', title: '✅ Entregue' },
-      { action: 'waze', title: '🗺️ Abrir Waze' },
+      { action: 'delivered', title: '✅ Entregue → Waze' },
+      { action: 'open_fail', title: '❌ Insucesso' },
     ],
     data: {
       type: 'active_stop',
@@ -342,6 +348,10 @@ async function showActiveStopNotification(payload) {
       address: payload.address,
       lat: payload.lat,
       lng: payload.lng,
+      packagesCount: payload.packagesCount || 1,
+      nextLat: payload.nextLat ?? null,
+      nextLng: payload.nextLng ?? null,
+      nextAddress: payload.nextAddress ?? null,
     },
   };
   await self.registration.showNotification(title, options);
@@ -364,19 +374,54 @@ self.addEventListener('notificationclick', (event) => {
   const data = event.notification.data || {};
   const action = event.action;
 
-  // Ação rápida 1: Abrir Waze direto para a parada atual
-  if (action === 'waze' && data.type === 'active_stop') {
-    const wazeUrl = (data.lat && data.lng)
-      ? `https://waze.com/ul?ll=${data.lat},${data.lng}&navigate=yes`
-      : `https://waze.com/ul?q=${encodeURIComponent(data.address || '')}&navigate=yes`;
-    event.waitUntil(clients.openWindow(wazeUrl));
+  // Ação rápida 1: Abrir Insucesso direto no app já com o modal da parada aberto
+  if (action === 'open_fail' && data.type === 'active_stop') {
+    event.notification.close();
+    const targetUrl = `/?tab=analysis&fail_stop=${encodeURIComponent(data.stopIndex || '')}`;
+    event.waitUntil((async () => {
+      const windowClients = await clients.matchAll({ type: 'window', includeUncontrolled: true });
+      for (const client of windowClients) {
+        if ('focus' in client) {
+          client.postMessage({
+            type: 'OPEN_FAILURE_MODAL',
+            stopIndex: Number(data.stopIndex || 0),
+          });
+          return client.focus();
+        }
+      }
+      return clients.openWindow(targetUrl);
+    })());
     return;
   }
 
-  // Ação rápida 2: Dar baixa de ENTREGUE direto pela barra de notificações (sem sair do Waze!)
+  // Ação rápida 2: Dar baixa de ENTREGUE, atualizar notificação E já abrir o Waze na próxima parada!
   if (action === 'delivered' && data.type === 'active_stop' && data.routeId && data.stopIndex) {
     event.notification.close();
-    event.waitUntil((async () => {
+
+    // CRÍTICO NO CHROME ANDROID: clients.openWindow() PRECISA ser chamado SINCRONAMENTE
+    // no evento notificationclick (ANTES de qualquer await/fetch), senão o Android descarta
+    // o token de User Activation e bloqueia a abertura do Waze silenciosamente!
+    // Usa a ponte /open-waze.html (intent://...package=com.waze), que é o único caminho que
+    // comprovadamente abre o APP do Waze (o link https://waze.com/ul abre só o site no Chrome).
+    let openWazePromise = Promise.resolve(null);
+    const hasEmbeddedNext = Boolean((data.nextLat && data.nextLng) || data.nextAddress);
+    if (hasEmbeddedNext) {
+      const bridgeParams = new URLSearchParams();
+      if (data.nextLat && data.nextLng) {
+        bridgeParams.set('ll', `${data.nextLat},${data.nextLng}`);
+      } else {
+        bridgeParams.set('q', data.nextAddress || '');
+      }
+      if (data.nextAddress) bridgeParams.set('addr', data.nextAddress);
+      bridgeParams.set('t', String(Date.now()));
+      const immediateWazeUrl = `/api/waze/go?${bridgeParams.toString()}`;
+      openWazePromise = clients.openWindow(immediateWazeUrl).catch((err) => {
+        console.warn('⚠️ Falha ao abrir Waze direto:', err);
+        return null;
+      });
+    }
+
+    const completeAndRefreshPromise = (async () => {
       try {
         const res = await fetch(`/api/solo-routes/${data.routeId}/stops/${data.stopIndex}`, {
           method: 'POST',
@@ -384,18 +429,22 @@ self.addEventListener('notificationclick', (event) => {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ status: 'delivered' }),
         });
-        if (!res.ok) throw new Error('Falha ao marcar entregue');
+        if (!res.ok) throw new Error('Falha ao atualizar parada');
         const json = await res.json();
         const route = json?.route;
 
-        // Sincroniza todas as abas abertas do Despachaí
+        // Sincroniza todas as abas abertas do Despachaí em segundo plano
         const windowClients = await clients.matchAll({ type: 'window', includeUncontrolled: true });
         windowClients.forEach((client) => {
           client.postMessage({ type: 'SOLO_ROUTE_UPDATED', route });
         });
 
-        const nextPending = (route?.stops || []).find((s) => s.status === 'pending');
+        const pendingStops = (route?.stops || []).filter((s) => s.status === 'pending');
+        const nextPending = pendingStops[0];
+        const afterNextPending = pendingStops[1];
+
         if (nextPending) {
+          // Atualiza a notificação para a próxima parada já embutindo a seguinte para o próximo clique 1-tap
           await showActiveStopNotification({
             routeId: route.id,
             stopIndex: nextPending.index,
@@ -403,26 +452,47 @@ self.addEventListener('notificationclick', (event) => {
             address: nextPending.address,
             lat: nextPending.lat,
             lng: nextPending.lng,
+            packagesCount: nextPending.packages_count || 1,
+            nextLat: afterNextPending?.lat ?? null,
+            nextLng: afterNextPending?.lng ?? null,
+            nextAddress: afterNextPending?.address ?? null,
           });
+          // Fallback: notificação antiga (sem a próxima parada embutida) → tenta abrir a ponte após a baixa
+          if (!hasEmbeddedNext && (nextPending.lat && nextPending.lng || nextPending.address)) {
+            const fbParams = new URLSearchParams();
+            if (nextPending.lat && nextPending.lng) fbParams.set('ll', `${nextPending.lat},${nextPending.lng}`);
+            else fbParams.set('q', nextPending.address || '');
+            if (nextPending.address) fbParams.set('addr', nextPending.address);
+            fbParams.set('t', String(Date.now()));
+            await clients.openWindow(`/api/waze/go?${fbParams.toString()}`).catch(() => null);
+          }
         } else {
           await self.registration.showNotification('🎉 Rota Concluída! • Despachaí', {
             body: 'Todas as entregas foram finalizadas. Toque para informar os valores e salvar no Histórico.',
             icon: '/despachai-192.png',
-            badge: '/despachai-192.png',
+            badge: '/badge-despachai.png',
             tag: 'despachai-active-stop',
             renotify: true,
             data: { url: '/' },
           });
+          // Última parada concluída: abre o Despachaí para o modal de fechamento
+          for (const client of windowClients) {
+            if ('focus' in client) return client.focus();
+          }
+          await clients.openWindow('/');
         }
       } catch (err) {
         await self.registration.showNotification('⚠️ Despachaí', {
-          body: 'Toque para abrir o app e concluir a entrega.',
+          body: 'Não foi possível dar baixa em segundo plano. Toque para abrir o app.',
           icon: '/despachai-192.png',
+          badge: '/badge-despachai.png',
           tag: 'despachai-active-stop',
           data: { url: '/' },
         });
       }
-    })());
+    })();
+
+    event.waitUntil(Promise.all([openWazePromise, completeAndRefreshPromise]));
     return;
   }
 

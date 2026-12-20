@@ -257,10 +257,10 @@ export default function OperationAnalyticsView() {
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="card-premium p-3.5">
-                <p className="text-[10px] font-bold uppercase text-slate-400 dark:text-[#94A3B8]">Entregas Feitas</p>
+                <p className="text-[10px] font-bold uppercase text-slate-400 dark:text-[#94A3B8]">Pacotes Entregues</p>
                 <p className="text-2xl font-black text-slate-900 dark:text-[#F8FAFC] mt-1">{ops.delivered || 0}</p>
                 <p className="text-[11px] text-[#10B981] font-bold mt-0.5">
-                  {ops.success_rate || 0}% sucesso
+                  {ops.success_rate || 0}% sucesso • {ops.total_stops || 0} paradas
                 </p>
               </div>
 
@@ -305,7 +305,7 @@ export default function OperationAnalyticsView() {
                     <Zap size={12} /> Rota Rápida
                   </span>
                   <p className="text-sm font-bold text-slate-900 dark:text-[#F8FAFC]">
-                    {src.rapida?.routes || 0} rota(s) • {src.rapida?.delivered || 0} entregas
+                    {src.rapida?.routes || 0} rota(s) • {src.rapida?.stops || 0} paradas • {src.rapida?.delivered || 0} pcts
                   </p>
                   <p className="text-xs text-slate-500 dark:text-[#94A3B8]">
                     {src.rapida?.km || 0} km • {src.rapida?.success_rate || 0}% sucesso
@@ -323,7 +323,7 @@ export default function OperationAnalyticsView() {
                     <Sparkles size={12} /> Romaneio (Subrotas)
                   </span>
                   <p className="text-sm font-bold text-slate-900 dark:text-[#F8FAFC]">
-                    {src.roteirizador?.routes || 0} sessão(ões) • {src.roteirizador?.delivered || 0} entregas
+                    {src.roteirizador?.routes || 0} sessão(ões) • {src.roteirizador?.stops || 0} paradas • {src.roteirizador?.delivered || 0} pcts
                   </p>
                   <p className="text-xs text-slate-500 dark:text-[#94A3B8]">
                     {src.roteirizador?.success_rate || 0}% sucesso • {src.roteirizador?.failed || 0} falha(s)

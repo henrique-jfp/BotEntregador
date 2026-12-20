@@ -112,14 +112,14 @@ async def start_separation_session():
                 },
             }
         
-        # Inicializa modo separação com assignments reais
-        barcode_separator.start_separation_mode(active_session)
+        # Inicializa/atualiza modo separação preservando bipes da mesma sessão
+        # Nunca limpa automaticamente ao atingir 100% para permitir rebipagem contínua
+        # (ex.: 1ª passada por cor, 2ª passada ordenando cada cor por sequência de entrega).
+        barcode_separator.start_separation_mode(active_session, preserve_scanned=True)
         total_points = len(barcode_separator.assignments)
         scanned_points = len(barcode_separator.scanned)
         progress = int((scanned_points / total_points) * 100) if total_points > 0 else 0
-        completed = progress >= 100
-        if completed:
-            barcode_separator.clear()
+        completed = total_points > 0 and progress >= 100
 
         return {
             "success": True,
@@ -138,6 +138,74 @@ async def start_separation_session():
             "session": None,
             "error": str(e)
         }
+
+
+@router.post("/reset")
+async def reset_separation_scans(route_id: str = Query(None)):
+    """
+    Zera somente a contagem de pacotes bipados (global ou de uma cor/subrota),
+    mantendo o mapeamento ativo para nova rodada de bipagem (ex.: ordenar por entrega).
+    """
+    try:
+        active_session = session_manager.get_active_session()
+        has_active_romaneio = bool(
+            active_session
+            and active_session.routes
+            and not all(str(getattr(r.status, "value", r.status)) == "completed" for r in active_session.routes)
+        )
+
+        if has_active_romaneio:
+            if (not barcode_separator.active) or (barcode_separator.session_id != active_session.session_id):
+                barcode_separator.start_separation_mode(active_session, preserve_scanned=False)
+            else:
+                barcode_separator.reset_scans(route_id=route_id)
+
+            total_points = len(barcode_separator.assignments)
+            scanned_points = len(barcode_separator.scanned)
+            progress = int((scanned_points / total_points) * 100) if total_points > 0 else 0
+            return {
+                "success": True,
+                "session": {
+                    "id": active_session.session_id,
+                    "total_packages": total_points,
+                    "scanned_packages": scanned_points,
+                    "progress": progress,
+                    "completed": False,
+                },
+                "message": "Contagem zerada! Pronto para nova rodada de bipagem.",
+            }
+
+        solo, code_map = _get_separable_solo_route()
+        if solo and code_map:
+            _SOLO_SCANNED_CODES[solo["id"]] = set()
+            return {
+                "success": True,
+                "session": {
+                    "id": f"solo:{solo['id']}",
+                    "source": "rapida_shopee",
+                    "route_name": solo.get("name") or "Rota Rápida Shopee",
+                    "total_packages": len(code_map),
+                    "scanned_packages": 0,
+                    "progress": 0,
+                    "completed": False,
+                },
+                "message": "Contagem zerada! Pronto para nova rodada de bipagem.",
+            }
+
+        return {
+            "success": True,
+            "session": {
+                "id": None,
+                "total_packages": 0,
+                "scanned_packages": 0,
+                "progress": 0,
+                "completed": False,
+            },
+            "message": "Nenhuma carga ativa para zerar.",
+        }
+    except Exception as e:
+        logger.error(f"❌ Erro ao zerar contagem de separação: {e}")
+        raise HTTPException(status_code=500, detail="Não foi possível zerar a contagem")
 
 
 @router.post("/skip")
@@ -187,26 +255,37 @@ async def scan_barcode(request: ScanRequest):
 
             assignment = barcode_separator.assignments.get(code_upper)
             if assignment:
+                already_scanned = assignment.package_id in barcode_separator.scanned
                 barcode_separator.scanned.add(assignment.package_id)
 
                 total_points = len(barcode_separator.assignments)
                 scanned_points = len(barcode_separator.scanned)
                 progress = int((scanned_points / total_points) * 100) if total_points > 0 else 0
-                completed = progress >= 100
+                completed = total_points > 0 and progress >= 100
+                r_scanned, r_total = barcode_separator.get_route_progress(assignment.route_id)
 
                 return {
                     "status": "found",
-                    "message": "✅ Pacote encontrado!",
+                    "message": "🔁 Rebipe — pacote conferido!" if already_scanned else "✅ Pacote encontrado!",
+                    "already_scanned": already_scanned,
+                    "package_id": assignment.package_id,
+                    "route_id": assignment.route_id,
+                    "route_number": getattr(assignment, "route_number", 1),
                     "route_color": assignment.color,
                     "route_name": assignment.color_name,
                     "deliverer": assignment.deliverer_name,
                     "sequence": assignment.position,
                     "total_in_route": assignment.total_in_route,
+                    "packages_in_stop": getattr(assignment, "packages_in_stop", 1),
                     "address": assignment.address,
                     "progress": {
                         "scanned": scanned_points,
                         "total": total_points,
                         "percentage": progress
+                    },
+                    "route_progress": {
+                        "scanned": r_scanned,
+                        "total": r_total,
                     },
                     "completed": completed
                 }
@@ -217,21 +296,26 @@ async def scan_barcode(request: ScanRequest):
             stop = code_map.get(code_upper)
             if stop:
                 scanned_set = _SOLO_SCANNED_CODES.setdefault(solo["id"], set())
+                already_scanned = code_upper in scanned_set
                 scanned_set.add(code_upper)
                 total_codes = len(code_map)
                 scanned_count = len(scanned_set)
                 progress = int((scanned_count / total_codes) * 100) if total_codes > 0 else 0
-                completed = progress >= 100
+                completed = total_codes > 0 and progress >= 100
                 total_stops = len(solo.get("stops") or [])
 
                 return {
                     "status": "found",
-                    "message": f"✅ Parada #{stop.get('index')} encontrada!",
+                    "message": f"🔁 Rebipe — Parada #{stop.get('index')}!" if already_scanned else f"✅ Parada #{stop.get('index')} encontrada!",
+                    "already_scanned": already_scanned,
+                    "package_id": code_upper,
+                    "route_number": 1,
                     "route_color": "#10B981",
                     "route_name": f"PARADA #{stop.get('index')} • ROTA RÁPIDA",
                     "deliverer": solo.get("name") or "Rota Rápida Shopee",
                     "sequence": stop.get("index", 1),
                     "total_in_route": total_stops,
+                    "packages_in_stop": stop.get("packages_count", 1),
                     "address": stop.get("address", ""),
                     "progress": {
                         "scanned": scanned_count,
