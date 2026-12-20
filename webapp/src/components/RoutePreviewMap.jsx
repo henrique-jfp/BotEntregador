@@ -4,7 +4,7 @@
  */
 import React, { useEffect, useRef } from 'react';
 import { MapContainer, TileLayer, Marker, Polyline, useMap, Popup } from 'react-leaflet';
-import { CARTO_LIGHT_TILES } from '../lib/mapTiles';
+import { CARTO_LIGHT_TILES, computeSmartRouteBoundsPoints } from '../lib/mapTiles';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 
@@ -118,12 +118,6 @@ const GeometryRoute = ({ geometry, points, baseLat, baseLng, color }) => {
       ...points.map((p) => [p.lat, p.lng]),
     ];
   }
-  useEffect(() => {
-    if (routeCoords.length > 0 && map) {
-      const bounds = L.latLngBounds(routeCoords);
-      map.fitBounds(bounds, { padding: [25, 25] });
-    }
-  }, [routeCoords, map]);
   if (routeCoords.length === 0) return null;
   return (
     <>
@@ -153,12 +147,14 @@ function MapBoundsAdjuster({ points, baseLat, baseLng }) {
 
   useEffect(() => {
     if (points && points.length > 0) {
-      const allCoords = [
-        [baseLat, baseLng],
-        ...points.map(p => [p.lat, p.lng])
-      ];
-      const bounds = L.latLngBounds(allCoords);
-      map.fitBounds(bounds, { padding: [30, 30] });
+      const stopCoords = points.map((p) => [Number(p.lat), Number(p.lng)]);
+      const startCoord =
+        baseLat != null && baseLng != null ? [Number(baseLat), Number(baseLng)] : null;
+      const smartPts = computeSmartRouteBoundsPoints(stopCoords, startCoord, null);
+      if (smartPts.length > 0) {
+        const bounds = L.latLngBounds(smartPts);
+        map.fitBounds(bounds, { padding: [30, 30] });
+      }
     }
   }, [points, baseLat, baseLng, map]);
 

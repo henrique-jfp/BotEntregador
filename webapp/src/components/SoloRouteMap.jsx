@@ -3,7 +3,7 @@ import { MapContainer, TileLayer, Polyline, Marker, Popup, useMap } from 'react-
 import { Maximize2 } from 'lucide-react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { CARTO_VOYAGER_TILES } from '../lib/mapTiles'
+import { CARTO_VOYAGER_TILES, computeSmartRouteBoundsPoints } from '../lib/mapTiles'
 
 function FitBoundsHelper({ points, fitTriggerRef }) {
   const map = useMap()
@@ -92,18 +92,18 @@ export default function SoloRouteMap({ route, nextStopIndex = null, selectedStop
       }
     }
 
-    const pts = []
-    if (route.start_lat != null && route.start_lng != null) {
-      pts.push([Number(route.start_lat), Number(route.start_lng)])
-    }
-    ;(route.stops || []).forEach((s) => {
-      if (s.lat != null && s.lng != null) {
-        pts.push([Number(s.lat), Number(s.lng)])
-      }
-    })
-    if (route.end_lat != null && route.end_lng != null) {
-      pts.push([Number(route.end_lat), Number(route.end_lng)])
-    }
+    const stopCoords = (route.stops || [])
+      .filter((s) => s.lat != null && s.lng != null)
+      .map((s) => [Number(s.lat), Number(s.lng)])
+    const startCoord =
+      route.start_lat != null && route.start_lng != null
+        ? [Number(route.start_lat), Number(route.start_lng)]
+        : null
+    const endCoord =
+      route.end_lat != null && route.end_lng != null
+        ? [Number(route.end_lat), Number(route.end_lng)]
+        : null
+    const pts = computeSmartRouteBoundsPoints(stopCoords, startCoord, endCoord)
 
     let poly = []
     if (route.route_geometry && Array.isArray(route.route_geometry.coordinates)) {
