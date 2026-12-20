@@ -27,6 +27,8 @@ import {
   Sparkles,
   Timer,
   Trash2,
+  Volume2,
+  VolumeX,
   X,
   XCircle,
 } from 'lucide-react'
@@ -34,6 +36,13 @@ import { fetchSafe, fetchWithAuth } from '../api_client'
 import AddressAutocompleteInput from '../components/AddressAutocompleteInput'
 import SoloRouteMap from '../components/SoloRouteMap'
 import RouteClosingModal from '../components/RouteClosingModal'
+import {
+  isVoiceCopilotSupported,
+  getSavedVoiceCopilot,
+  setSavedVoiceCopilot,
+  speakStopAnnouncement,
+  stopVoiceCopilot,
+} from '../lib/voiceCopilot'
 
 const FAILURE_REASONS = [
   'Cliente Ausente',
@@ -659,6 +668,21 @@ export default function SoloRouteView({ onGoToHistory }) {
   const [altOptions, setAltOptions] = useState(null) // null | { alternatives: [] }
   const [selectedAltId, setSelectedAltId] = useState('original')
   const [applyingAlt, setApplyingAlt] = useState(false)
+  const voiceSupported = isVoiceCopilotSupported()
+  const [voiceCopilotOn, setVoiceCopilotOn] = useState(() => getSavedVoiceCopilot())
+  const lastSpokenStopRef = useRef(null)
+
+  const handleToggleVoiceCopilot = () => {
+    const nextVal = !voiceCopilotOn
+    setVoiceCopilotOn(nextVal)
+    setSavedVoiceCopilot(nextVal)
+    if (nextVal && nextStop) {
+      lastSpokenStopRef.current = `${activeRoute?.id}:${nextStop.index}`
+      speakStopAnnouncement(nextStop, { isFirst: doneCount === 0 })
+    } else if (!nextVal) {
+      stopVoiceCopilot()
+    }
+  }
 
   const handleLoadAlternatives = async () => {
     if (!activeRoute || loadingAlts) return
@@ -1255,6 +1279,40 @@ export default function SoloRouteView({ onGoToHistory }) {
   const isFinished = !nextStop && totalStops > 0
   const isStarted = Boolean(activeRoute.started_at)
 
+  // Copiloto por Voz: anuncia automaticamente ao avançar para uma nova parada (inclusive via notificação Waze)
+  useEffect(() => {
+    if (!voiceCopilotOn || !activeRoute || activeRoute.status !== 'active' || !nextStop) return
+    if (!isStarted && doneCount === 0) return
+    const key = `${activeRoute.id}:${nextStop.index}`
+    if (lastSpokenStopRef.current !== key) {
+      lastSpokenStopRef.current = key
+      speakStopAnnouncement(nextStop, { isFirst: doneCount === 0 })
+    }
+  }, [voiceCopilotOn, activeRoute?.id, activeRoute?.status, nextStop?.index, isStarted, doneCount])
+
+  // Ritmo ao Vivo: calcula previsão de término e adiantamento/atraso com base no ritmo real
+  const livePace = (() => {
+    if (!isStarted || isFinished) return null
+    const remainingStops = totalStops - doneCount
+    const estTotalMin = Number(activeRoute.total_duration_min || 0)
+    if (doneCount >= 2 && elapsedSeconds > 0) {
+      const avgSecPerStop = elapsedSeconds / doneCount
+      const remSec = remainingStops * avgSecPerStop
+      const projTotalMin = Math.round((elapsedSeconds + remSec) / 60)
+      const etaDate = new Date(Date.now() + remSec * 1000)
+      const etaStr = etaDate.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+      const diffMin = estTotalMin > 0 ? Math.round(estTotalMin - projTotalMin) : 0
+      return { hasRealPace: true, etaStr, diffMin, secPerStop: Math.round(avgSecPerStop) }
+    }
+    if (estTotalMin > 0) {
+      const remSec = Math.max(0, estTotalMin * 60 - elapsedSeconds)
+      const etaDate = new Date(Date.now() + remSec * 1000)
+      const etaStr = etaDate.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+      return { hasRealPace: false, etaStr, diffMin: 0, secPerStop: null }
+    }
+    return null
+  })()
+
   return (
     <div className="max-w-2xl mx-auto space-y-4 pb-24 animate-fade-in">
       {/* Cabeçalho da Rota em Execução */}
@@ -1438,6 +1496,30 @@ export default function SoloRouteView({ onGoToHistory }) {
               style={{ width: `${progressPct}%` }}
             />
           </div>
+          {livePace && (
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-[#0F172A]/80 border border-slate-200/80 dark:border-[#334155]">
+              <span className="text-slate-700 dark:text-slate-200">
+                ⏱ Previsão de término: <strong className="text-emerald-600 dark:text-emerald-400">{livePace.etaStr}</strong>
+              </span>
+              {livePace.hasRealPace ? (
+                <span className={
+                  livePace.diffMin >= 2
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : livePace.diffMin <= -2
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-sky-600 dark:text-sky-400'
+                }>
+                  {livePace.diffMin >= 2
+                    ? `⚡ ${livePace.diffMin} min adiantado`
+                    : livePace.diffMin <= -2
+                    ? `🐢 ${Math.abs(livePace.diffMin)} min acima do est.`
+                    : '⚡ No ritmo previsto'}
+                </span>
+              ) : (
+                <span className="text-slate-400">Calculando ritmo real...</span>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -1710,6 +1792,21 @@ export default function SoloRouteView({ onGoToHistory }) {
                 >
                   <Crosshair size={13} className={reoptimizingGps ? 'animate-spin' : ''} />
                   {reoptimizingGps ? 'Recalculando...' : 'Recalcular do GPS'}
+                </button>
+              )}
+              {voiceSupported && (
+                <button
+                  type="button"
+                  onClick={handleToggleVoiceCopilot}
+                  className={`inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-lg transition ${
+                    voiceCopilotOn
+                      ? 'bg-sky-500/20 text-sky-600 dark:text-sky-400'
+                      : 'text-slate-500 dark:text-[#94A3B8] hover:text-sky-500'
+                  }`}
+                  title="Fala automaticamente o próximo endereço e pacotes em voz alta (pt-BR)"
+                >
+                  {voiceCopilotOn ? <Volume2 size={13} /> : <VolumeX size={13} />}
+                  {voiceCopilotOn ? 'Voz ON' : 'Copiloto Voz'}
                 </button>
               )}
               {notifSupported && (

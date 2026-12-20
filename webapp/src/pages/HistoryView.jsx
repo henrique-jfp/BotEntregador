@@ -400,6 +400,17 @@ export default function HistoryView() {
                         }`}>
                           Líquido: R$ {Number(item.financial.profit || 0).toFixed(2).replace('.', ',')}
                         </span>
+                        {(() => {
+                          const durMin = Number(item.actual_duration_min || item.duration_min || 0)
+                          if (durMin <= 0) return null
+                          const perHour = Number(item.financial.profit || 0) / (durMin / 60)
+                          const isReal = item.actual_duration_min != null && Number(item.actual_duration_min) > 0
+                          return (
+                            <span className="px-2 py-0.5 rounded-lg bg-sky-50 dark:bg-sky-900/30 text-sky-700 dark:text-sky-300">
+                              ⚡ R$ {perHour.toFixed(2).replace('.', ',')}/h{isReal ? '' : ' (est.)'}
+                            </span>
+                          )
+                        })()}
                       </div>
                     )}
                   </div>

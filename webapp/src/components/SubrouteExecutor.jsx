@@ -1,9 +1,16 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
-  ArrowLeft, CheckCircle2, XCircle, RotateCcw, Navigation, MapPin, ChevronDown, ChevronUp, Package, Crosshair,
+  ArrowLeft, CheckCircle2, XCircle, RotateCcw, Navigation, MapPin, ChevronDown, ChevronUp, Package, Crosshair, Volume2, VolumeX,
 } from 'lucide-react';
 import SoloRouteMap from './SoloRouteMap';
 import { fetchWithAuth } from '../api_client';
+import {
+  isVoiceCopilotSupported,
+  getSavedVoiceCopilot,
+  setSavedVoiceCopilot,
+  speakStopAnnouncement,
+  stopVoiceCopilot,
+} from '../lib/voiceCopilot';
 
 const FAILURE_REASONS = [
   'Cliente ausente',
@@ -34,6 +41,9 @@ export default function SubrouteExecutor({
   const [failingStopId, setFailingStopId] = useState(null);
   const [showMap, setShowMap] = useState(true);
   const [reoptimizingGps, setReoptimizingGps] = useState(false);
+  const voiceSupported = isVoiceCopilotSupported();
+  const [voiceCopilotOn, setVoiceCopilotOn] = useState(() => getSavedVoiceCopilot());
+  const lastSpokenRef = useRef(null);
   const [selectedStopIndex, setSelectedStopIndex] = useState(null);
   const [expandedStopPackages, setExpandedStopPackages] = useState({});
   const [failingPkgKey, setFailingPkgKey] = useState(null);
@@ -64,6 +74,29 @@ export default function SubrouteExecutor({
     () => stops.find((s) => s.status === 'pending') || null,
     [stops]
   );
+
+  useEffect(() => {
+    if (!voiceCopilotOn || !nextPendingStop) return;
+    const rid = currentRoute?.route_id || currentRoute?.id;
+    const key = `${rid}:${nextPendingStop.index}`;
+    if (lastSpokenRef.current !== key) {
+      lastSpokenRef.current = key;
+      speakStopAnnouncement(nextPendingStop, { isFirst: stops.every((s) => s.status === 'pending') });
+    }
+  }, [voiceCopilotOn, currentRoute?.route_id, currentRoute?.id, nextPendingStop?.index]);
+
+  const handleToggleVoice = () => {
+    const nextVal = !voiceCopilotOn;
+    setVoiceCopilotOn(nextVal);
+    setSavedVoiceCopilot(nextVal);
+    if (nextVal && nextPendingStop) {
+      const rid = currentRoute?.route_id || currentRoute?.id;
+      lastSpokenRef.current = `${rid}:${nextPendingStop.index}`;
+      speakStopAnnouncement(nextPendingStop, { isFirst: stops.every((s) => s.status === 'pending') });
+    } else if (!nextVal) {
+      stopVoiceCopilot();
+    }
+  };
 
   const deliveredCount = stops.filter((s) => s.status === 'delivered').length;
   const failedCount = stops.filter((s) => s.status === 'failed').length;
@@ -256,7 +289,22 @@ export default function SubrouteExecutor({
           >
             <ArrowLeft size={16} /> Voltar às Subrotas
           </button>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {voiceSupported && (
+              <button
+                type="button"
+                onClick={handleToggleVoice}
+                className={`inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1.5 rounded-lg transition ${
+                  voiceCopilotOn
+                    ? 'bg-sky-500/20 text-sky-600 dark:text-sky-400'
+                    : 'bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300'
+                }`}
+                title="Copiloto por Voz (anuncia próximo endereço e pacotes)"
+              >
+                {voiceCopilotOn ? <Volume2 size={13} /> : <VolumeX size={13} />}
+                {voiceCopilotOn ? 'Voz ON' : 'Voz'}
+              </button>
+            )}
             {nextPendingStop && (
               <button
                 type="button"
