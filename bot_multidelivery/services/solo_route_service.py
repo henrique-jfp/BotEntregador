@@ -27,7 +27,10 @@ from bot_multidelivery.services.route_engine import (
     compute_path_metrics,
     service_minutes,
 )
-from bot_multidelivery.services.street_sequencer import sequence_stops_by_street
+from bot_multidelivery.services.street_sequencer import (
+    generate_alternative_sequences,
+    sequence_stops_by_street,
+)
 from bot_multidelivery.utils.address_normalizer import normalize_stop_key
 
 logger = logging.getLogger(__name__)
@@ -562,6 +565,117 @@ def start_solo_route(route_id: str) -> Optional[Dict]:
     return route
 
 
+async def generate_solo_route_alternatives(route_id: str) -> Optional[Dict]:
+    """
+    Gera 1 ou 2 rotas alternativas estilo Waze para uma Rota Rápida existente,
+    sem alterar a rota atual até que o usuário escolha trocar.
+    """
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+
+    stops = list(route.get("stops") or [])
+    if len(stops) < 2:
+        return {"original": route, "alternatives": []}
+
+    vehicle_clean = "bike" if (route.get("vehicle") or "car").lower() == "bike" else "car"
+    start_lat = float(route["start_lat"])
+    start_lng = float(route["start_lng"])
+    end_pt = None
+    if route.get("end_lat") is not None and route.get("end_lng") is not None:
+        end_pt = (float(route["end_lat"]), float(route["end_lng"]))
+
+    nodes: List[Dict] = [{"address": route.get("start_address") or "", "lat": start_lat, "lng": start_lng}] + [
+        {"address": s.get("address") or "", "lat": float(s["lat"]), "lng": float(s["lng"])}
+        for s in stops
+    ]
+    coords_list: List[Tuple[float, float]] = [(start_lat, start_lng)] + [
+        (float(s["lat"]), float(s["lng"])) for s in stops
+    ]
+    end_idx: Optional[int] = None
+    if end_pt is not None:
+        nodes.append({"address": route.get("end_address") or "", "lat": end_pt[0], "lng": end_pt[1]})
+        coords_list.append(end_pt)
+        end_idx = len(coords_list) - 1
+
+    dur_sec, dist_m, _ = await build_vehicle_matrices(coords_list, vehicle_clean)
+    stop_node_indices = list(range(1, 1 + len(stops)))
+
+    raw_alts = generate_alternative_sequences(
+        nodes=nodes,
+        stop_nodes=stop_node_indices,
+        base_order=stop_node_indices,
+        dur_sec=dur_sec,
+        dist_m=dist_m,
+        vehicle=vehicle_clean,
+        start_node=0,
+        end_node=end_idx,
+        max_alternatives=2,
+    )
+
+    total_pkgs = sum(int(s.get("packages_count") or 1) for s in stops)
+    svc_min = service_minutes(len(stops), total_pkgs)
+
+    options: List[Dict] = []
+    for idx_opt, alt in enumerate(raw_alts, start=1):
+        ordered_stops = []
+        for seq, node_idx in enumerate(alt["order"], start=1):
+            st_copy = dict(stops[node_idx - 1])
+            st_copy["index"] = seq
+            ordered_stops.append(st_copy)
+
+        full_path: List[Tuple[float, float]] = [(start_lat, start_lng)] + [
+            (float(s["lat"]), float(s["lng"])) for s in ordered_stops
+        ]
+        if end_pt is not None:
+            full_path.append(end_pt)
+
+        metrics = await compute_path_metrics(full_path, vehicle_clean)
+        options.append({
+            "id": f"alt-{idx_opt}",
+            "label": alt["label"],
+            "description": alt["description"],
+            "first_streets": alt["first_streets"],
+            "total_distance_km": metrics["distance_km"],
+            "total_duration_min": round(metrics["travel_min"] + svc_min, 1),
+            "route_geometry": metrics["geometry"],
+            "stops": ordered_stops,
+        })
+
+    return {"original": route, "alternatives": options}
+
+
+def select_solo_route_alternative(
+    route_id: str,
+    stops: List[Dict],
+    route_geometry: Optional[Dict],
+    total_distance_km: float,
+    total_duration_min: float,
+) -> Optional[Dict]:
+    """Aplica a alternativa escolhida pelo usuário na Rota Rápida e inicia a rota."""
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+
+    clean_stops = []
+    for seq, st in enumerate(stops or [], start=1):
+        st_copy = dict(st)
+        st_copy["index"] = seq
+        clean_stops.append(st_copy)
+
+    route["stops"] = clean_stops
+    route["route_geometry"] = route_geometry
+    route["total_distance_km"] = round(float(total_distance_km or 0.0), 2)
+    route["total_duration_min"] = round(float(total_duration_min or 0.0), 1)
+    route["total_stops"] = len(clean_stops)
+    route.update(_compute_solo_package_counts(clean_stops))
+    if not route.get("started_at"):
+        route["started_at"] = datetime.now().isoformat()
+
+    _save_solo_route(route)
+    return route
+
+
 def update_solo_stop_status(
     route_id: str,
     stop_index: int,
@@ -614,6 +728,117 @@ def update_solo_stop_status(
     route.update(_compute_solo_package_counts(stops))
     # Nota: não fecha status='completed' automaticamente aqui para permitir
     # que o fluxo de fechamento financeiro (valor recebido + custo) salve tudo junto via /finish.
+
+    _save_solo_route(route)
+    return route
+
+
+async def generate_solo_route_alternatives(route_id: str) -> Optional[Dict]:
+    """
+    Gera 1 ou 2 rotas alternativas estilo Waze para uma Rota Rápida existente,
+    sem alterar a rota atual até que o usuário escolha trocar.
+    """
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+
+    stops = list(route.get("stops") or [])
+    if len(stops) < 2:
+        return {"original": route, "alternatives": []}
+
+    vehicle_clean = "bike" if (route.get("vehicle") or "car").lower() == "bike" else "car"
+    start_lat = float(route["start_lat"])
+    start_lng = float(route["start_lng"])
+    end_pt = None
+    if route.get("end_lat") is not None and route.get("end_lng") is not None:
+        end_pt = (float(route["end_lat"]), float(route["end_lng"]))
+
+    nodes: List[Dict] = [{"address": route.get("start_address") or "", "lat": start_lat, "lng": start_lng}] + [
+        {"address": s.get("address") or "", "lat": float(s["lat"]), "lng": float(s["lng"])}
+        for s in stops
+    ]
+    coords_list: List[Tuple[float, float]] = [(start_lat, start_lng)] + [
+        (float(s["lat"]), float(s["lng"])) for s in stops
+    ]
+    end_idx: Optional[int] = None
+    if end_pt is not None:
+        nodes.append({"address": route.get("end_address") or "", "lat": end_pt[0], "lng": end_pt[1]})
+        coords_list.append(end_pt)
+        end_idx = len(coords_list) - 1
+
+    dur_sec, dist_m, _ = await build_vehicle_matrices(coords_list, vehicle_clean)
+    stop_node_indices = list(range(1, 1 + len(stops)))
+
+    raw_alts = generate_alternative_sequences(
+        nodes=nodes,
+        stop_nodes=stop_node_indices,
+        base_order=stop_node_indices,
+        dur_sec=dur_sec,
+        dist_m=dist_m,
+        vehicle=vehicle_clean,
+        start_node=0,
+        end_node=end_idx,
+        max_alternatives=2,
+    )
+
+    total_pkgs = sum(int(s.get("packages_count") or 1) for s in stops)
+    svc_min = service_minutes(len(stops), total_pkgs)
+
+    options: List[Dict] = []
+    for idx_opt, alt in enumerate(raw_alts, start=1):
+        ordered_stops = []
+        for seq, node_idx in enumerate(alt["order"], start=1):
+            st_copy = dict(stops[node_idx - 1])
+            st_copy["index"] = seq
+            ordered_stops.append(st_copy)
+
+        full_path: List[Tuple[float, float]] = [(start_lat, start_lng)] + [
+            (float(s["lat"]), float(s["lng"])) for s in ordered_stops
+        ]
+        if end_pt is not None:
+            full_path.append(end_pt)
+
+        metrics = await compute_path_metrics(full_path, vehicle_clean)
+        options.append({
+            "id": f"alt-{idx_opt}",
+            "label": alt["label"],
+            "description": alt["description"],
+            "first_streets": alt["first_streets"],
+            "total_distance_km": metrics["distance_km"],
+            "total_duration_min": round(metrics["travel_min"] + svc_min, 1),
+            "route_geometry": metrics["geometry"],
+            "stops": ordered_stops,
+        })
+
+    return {"original": route, "alternatives": options}
+
+
+def select_solo_route_alternative(
+    route_id: str,
+    stops: List[Dict],
+    route_geometry: Optional[Dict],
+    total_distance_km: float,
+    total_duration_min: float,
+) -> Optional[Dict]:
+    """Aplica a alternativa escolhida pelo usuário na Rota Rápida e inicia a rota."""
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+
+    clean_stops = []
+    for seq, st in enumerate(stops or [], start=1):
+        st_copy = dict(st)
+        st_copy["index"] = seq
+        clean_stops.append(st_copy)
+
+    route["stops"] = clean_stops
+    route["route_geometry"] = route_geometry
+    route["total_distance_km"] = round(float(total_distance_km or 0.0), 2)
+    route["total_duration_min"] = round(float(total_duration_min or 0.0), 1)
+    route["total_stops"] = len(clean_stops)
+    route.update(_compute_solo_package_counts(clean_stops))
+    if not route.get("started_at"):
+        route["started_at"] = datetime.now().isoformat()
 
     _save_solo_route(route)
     return route
@@ -687,6 +912,117 @@ def update_solo_package_status(
     return route
 
 
+async def generate_solo_route_alternatives(route_id: str) -> Optional[Dict]:
+    """
+    Gera 1 ou 2 rotas alternativas estilo Waze para uma Rota Rápida existente,
+    sem alterar a rota atual até que o usuário escolha trocar.
+    """
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+
+    stops = list(route.get("stops") or [])
+    if len(stops) < 2:
+        return {"original": route, "alternatives": []}
+
+    vehicle_clean = "bike" if (route.get("vehicle") or "car").lower() == "bike" else "car"
+    start_lat = float(route["start_lat"])
+    start_lng = float(route["start_lng"])
+    end_pt = None
+    if route.get("end_lat") is not None and route.get("end_lng") is not None:
+        end_pt = (float(route["end_lat"]), float(route["end_lng"]))
+
+    nodes: List[Dict] = [{"address": route.get("start_address") or "", "lat": start_lat, "lng": start_lng}] + [
+        {"address": s.get("address") or "", "lat": float(s["lat"]), "lng": float(s["lng"])}
+        for s in stops
+    ]
+    coords_list: List[Tuple[float, float]] = [(start_lat, start_lng)] + [
+        (float(s["lat"]), float(s["lng"])) for s in stops
+    ]
+    end_idx: Optional[int] = None
+    if end_pt is not None:
+        nodes.append({"address": route.get("end_address") or "", "lat": end_pt[0], "lng": end_pt[1]})
+        coords_list.append(end_pt)
+        end_idx = len(coords_list) - 1
+
+    dur_sec, dist_m, _ = await build_vehicle_matrices(coords_list, vehicle_clean)
+    stop_node_indices = list(range(1, 1 + len(stops)))
+
+    raw_alts = generate_alternative_sequences(
+        nodes=nodes,
+        stop_nodes=stop_node_indices,
+        base_order=stop_node_indices,
+        dur_sec=dur_sec,
+        dist_m=dist_m,
+        vehicle=vehicle_clean,
+        start_node=0,
+        end_node=end_idx,
+        max_alternatives=2,
+    )
+
+    total_pkgs = sum(int(s.get("packages_count") or 1) for s in stops)
+    svc_min = service_minutes(len(stops), total_pkgs)
+
+    options: List[Dict] = []
+    for idx_opt, alt in enumerate(raw_alts, start=1):
+        ordered_stops = []
+        for seq, node_idx in enumerate(alt["order"], start=1):
+            st_copy = dict(stops[node_idx - 1])
+            st_copy["index"] = seq
+            ordered_stops.append(st_copy)
+
+        full_path: List[Tuple[float, float]] = [(start_lat, start_lng)] + [
+            (float(s["lat"]), float(s["lng"])) for s in ordered_stops
+        ]
+        if end_pt is not None:
+            full_path.append(end_pt)
+
+        metrics = await compute_path_metrics(full_path, vehicle_clean)
+        options.append({
+            "id": f"alt-{idx_opt}",
+            "label": alt["label"],
+            "description": alt["description"],
+            "first_streets": alt["first_streets"],
+            "total_distance_km": metrics["distance_km"],
+            "total_duration_min": round(metrics["travel_min"] + svc_min, 1),
+            "route_geometry": metrics["geometry"],
+            "stops": ordered_stops,
+        })
+
+    return {"original": route, "alternatives": options}
+
+
+def select_solo_route_alternative(
+    route_id: str,
+    stops: List[Dict],
+    route_geometry: Optional[Dict],
+    total_distance_km: float,
+    total_duration_min: float,
+) -> Optional[Dict]:
+    """Aplica a alternativa escolhida pelo usuário na Rota Rápida e inicia a rota."""
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+
+    clean_stops = []
+    for seq, st in enumerate(stops or [], start=1):
+        st_copy = dict(st)
+        st_copy["index"] = seq
+        clean_stops.append(st_copy)
+
+    route["stops"] = clean_stops
+    route["route_geometry"] = route_geometry
+    route["total_distance_km"] = round(float(total_distance_km or 0.0), 2)
+    route["total_duration_min"] = round(float(total_duration_min or 0.0), 1)
+    route["total_stops"] = len(clean_stops)
+    route.update(_compute_solo_package_counts(clean_stops))
+    if not route.get("started_at"):
+        route["started_at"] = datetime.now().isoformat()
+
+    _save_solo_route(route)
+    return route
+
+
 def mark_all_pending_solo_delivered(route_id: str) -> Optional[Dict]:
     """Marca todas as paradas ainda pendentes da Rota Rápida como entregues (preservando insucessos)."""
     route = get_solo_route(route_id)
@@ -723,6 +1059,117 @@ def mark_all_pending_solo_delivered(route_id: str) -> Optional[Dict]:
     return route
 
 
+async def generate_solo_route_alternatives(route_id: str) -> Optional[Dict]:
+    """
+    Gera 1 ou 2 rotas alternativas estilo Waze para uma Rota Rápida existente,
+    sem alterar a rota atual até que o usuário escolha trocar.
+    """
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+
+    stops = list(route.get("stops") or [])
+    if len(stops) < 2:
+        return {"original": route, "alternatives": []}
+
+    vehicle_clean = "bike" if (route.get("vehicle") or "car").lower() == "bike" else "car"
+    start_lat = float(route["start_lat"])
+    start_lng = float(route["start_lng"])
+    end_pt = None
+    if route.get("end_lat") is not None and route.get("end_lng") is not None:
+        end_pt = (float(route["end_lat"]), float(route["end_lng"]))
+
+    nodes: List[Dict] = [{"address": route.get("start_address") or "", "lat": start_lat, "lng": start_lng}] + [
+        {"address": s.get("address") or "", "lat": float(s["lat"]), "lng": float(s["lng"])}
+        for s in stops
+    ]
+    coords_list: List[Tuple[float, float]] = [(start_lat, start_lng)] + [
+        (float(s["lat"]), float(s["lng"])) for s in stops
+    ]
+    end_idx: Optional[int] = None
+    if end_pt is not None:
+        nodes.append({"address": route.get("end_address") or "", "lat": end_pt[0], "lng": end_pt[1]})
+        coords_list.append(end_pt)
+        end_idx = len(coords_list) - 1
+
+    dur_sec, dist_m, _ = await build_vehicle_matrices(coords_list, vehicle_clean)
+    stop_node_indices = list(range(1, 1 + len(stops)))
+
+    raw_alts = generate_alternative_sequences(
+        nodes=nodes,
+        stop_nodes=stop_node_indices,
+        base_order=stop_node_indices,
+        dur_sec=dur_sec,
+        dist_m=dist_m,
+        vehicle=vehicle_clean,
+        start_node=0,
+        end_node=end_idx,
+        max_alternatives=2,
+    )
+
+    total_pkgs = sum(int(s.get("packages_count") or 1) for s in stops)
+    svc_min = service_minutes(len(stops), total_pkgs)
+
+    options: List[Dict] = []
+    for idx_opt, alt in enumerate(raw_alts, start=1):
+        ordered_stops = []
+        for seq, node_idx in enumerate(alt["order"], start=1):
+            st_copy = dict(stops[node_idx - 1])
+            st_copy["index"] = seq
+            ordered_stops.append(st_copy)
+
+        full_path: List[Tuple[float, float]] = [(start_lat, start_lng)] + [
+            (float(s["lat"]), float(s["lng"])) for s in ordered_stops
+        ]
+        if end_pt is not None:
+            full_path.append(end_pt)
+
+        metrics = await compute_path_metrics(full_path, vehicle_clean)
+        options.append({
+            "id": f"alt-{idx_opt}",
+            "label": alt["label"],
+            "description": alt["description"],
+            "first_streets": alt["first_streets"],
+            "total_distance_km": metrics["distance_km"],
+            "total_duration_min": round(metrics["travel_min"] + svc_min, 1),
+            "route_geometry": metrics["geometry"],
+            "stops": ordered_stops,
+        })
+
+    return {"original": route, "alternatives": options}
+
+
+def select_solo_route_alternative(
+    route_id: str,
+    stops: List[Dict],
+    route_geometry: Optional[Dict],
+    total_distance_km: float,
+    total_duration_min: float,
+) -> Optional[Dict]:
+    """Aplica a alternativa escolhida pelo usuário na Rota Rápida e inicia a rota."""
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+
+    clean_stops = []
+    for seq, st in enumerate(stops or [], start=1):
+        st_copy = dict(st)
+        st_copy["index"] = seq
+        clean_stops.append(st_copy)
+
+    route["stops"] = clean_stops
+    route["route_geometry"] = route_geometry
+    route["total_distance_km"] = round(float(total_distance_km or 0.0), 2)
+    route["total_duration_min"] = round(float(total_duration_min or 0.0), 1)
+    route["total_stops"] = len(clean_stops)
+    route.update(_compute_solo_package_counts(clean_stops))
+    if not route.get("started_at"):
+        route["started_at"] = datetime.now().isoformat()
+
+    _save_solo_route(route)
+    return route
+
+
 def rename_solo_route(route_id: str, new_name: str) -> Optional[Dict]:
     """Renomeia uma Rota Rápida (ativa ou no histórico)."""
     route = get_solo_route(route_id)
@@ -732,6 +1179,117 @@ def rename_solo_route(route_id: str, new_name: str) -> Optional[Dict]:
     if not clean:
         return None
     route["name"] = clean
+    _save_solo_route(route)
+    return route
+
+
+async def generate_solo_route_alternatives(route_id: str) -> Optional[Dict]:
+    """
+    Gera 1 ou 2 rotas alternativas estilo Waze para uma Rota Rápida existente,
+    sem alterar a rota atual até que o usuário escolha trocar.
+    """
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+
+    stops = list(route.get("stops") or [])
+    if len(stops) < 2:
+        return {"original": route, "alternatives": []}
+
+    vehicle_clean = "bike" if (route.get("vehicle") or "car").lower() == "bike" else "car"
+    start_lat = float(route["start_lat"])
+    start_lng = float(route["start_lng"])
+    end_pt = None
+    if route.get("end_lat") is not None and route.get("end_lng") is not None:
+        end_pt = (float(route["end_lat"]), float(route["end_lng"]))
+
+    nodes: List[Dict] = [{"address": route.get("start_address") or "", "lat": start_lat, "lng": start_lng}] + [
+        {"address": s.get("address") or "", "lat": float(s["lat"]), "lng": float(s["lng"])}
+        for s in stops
+    ]
+    coords_list: List[Tuple[float, float]] = [(start_lat, start_lng)] + [
+        (float(s["lat"]), float(s["lng"])) for s in stops
+    ]
+    end_idx: Optional[int] = None
+    if end_pt is not None:
+        nodes.append({"address": route.get("end_address") or "", "lat": end_pt[0], "lng": end_pt[1]})
+        coords_list.append(end_pt)
+        end_idx = len(coords_list) - 1
+
+    dur_sec, dist_m, _ = await build_vehicle_matrices(coords_list, vehicle_clean)
+    stop_node_indices = list(range(1, 1 + len(stops)))
+
+    raw_alts = generate_alternative_sequences(
+        nodes=nodes,
+        stop_nodes=stop_node_indices,
+        base_order=stop_node_indices,
+        dur_sec=dur_sec,
+        dist_m=dist_m,
+        vehicle=vehicle_clean,
+        start_node=0,
+        end_node=end_idx,
+        max_alternatives=2,
+    )
+
+    total_pkgs = sum(int(s.get("packages_count") or 1) for s in stops)
+    svc_min = service_minutes(len(stops), total_pkgs)
+
+    options: List[Dict] = []
+    for idx_opt, alt in enumerate(raw_alts, start=1):
+        ordered_stops = []
+        for seq, node_idx in enumerate(alt["order"], start=1):
+            st_copy = dict(stops[node_idx - 1])
+            st_copy["index"] = seq
+            ordered_stops.append(st_copy)
+
+        full_path: List[Tuple[float, float]] = [(start_lat, start_lng)] + [
+            (float(s["lat"]), float(s["lng"])) for s in ordered_stops
+        ]
+        if end_pt is not None:
+            full_path.append(end_pt)
+
+        metrics = await compute_path_metrics(full_path, vehicle_clean)
+        options.append({
+            "id": f"alt-{idx_opt}",
+            "label": alt["label"],
+            "description": alt["description"],
+            "first_streets": alt["first_streets"],
+            "total_distance_km": metrics["distance_km"],
+            "total_duration_min": round(metrics["travel_min"] + svc_min, 1),
+            "route_geometry": metrics["geometry"],
+            "stops": ordered_stops,
+        })
+
+    return {"original": route, "alternatives": options}
+
+
+def select_solo_route_alternative(
+    route_id: str,
+    stops: List[Dict],
+    route_geometry: Optional[Dict],
+    total_distance_km: float,
+    total_duration_min: float,
+) -> Optional[Dict]:
+    """Aplica a alternativa escolhida pelo usuário na Rota Rápida e inicia a rota."""
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+
+    clean_stops = []
+    for seq, st in enumerate(stops or [], start=1):
+        st_copy = dict(st)
+        st_copy["index"] = seq
+        clean_stops.append(st_copy)
+
+    route["stops"] = clean_stops
+    route["route_geometry"] = route_geometry
+    route["total_distance_km"] = round(float(total_distance_km or 0.0), 2)
+    route["total_duration_min"] = round(float(total_duration_min or 0.0), 1)
+    route["total_stops"] = len(clean_stops)
+    route.update(_compute_solo_package_counts(clean_stops))
+    if not route.get("started_at"):
+        route["started_at"] = datetime.now().isoformat()
+
     _save_solo_route(route)
     return route
 
@@ -759,6 +1317,117 @@ def finish_solo_route(
         route["actual_duration_min"] = round(float(actual_duration_min), 1)
     elif route.get("actual_duration_min") is None:
         route["actual_duration_min"] = _compute_actual_duration_min(route.get("started_at"), now_iso)
+    _save_solo_route(route)
+    return route
+
+
+async def generate_solo_route_alternatives(route_id: str) -> Optional[Dict]:
+    """
+    Gera 1 ou 2 rotas alternativas estilo Waze para uma Rota Rápida existente,
+    sem alterar a rota atual até que o usuário escolha trocar.
+    """
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+
+    stops = list(route.get("stops") or [])
+    if len(stops) < 2:
+        return {"original": route, "alternatives": []}
+
+    vehicle_clean = "bike" if (route.get("vehicle") or "car").lower() == "bike" else "car"
+    start_lat = float(route["start_lat"])
+    start_lng = float(route["start_lng"])
+    end_pt = None
+    if route.get("end_lat") is not None and route.get("end_lng") is not None:
+        end_pt = (float(route["end_lat"]), float(route["end_lng"]))
+
+    nodes: List[Dict] = [{"address": route.get("start_address") or "", "lat": start_lat, "lng": start_lng}] + [
+        {"address": s.get("address") or "", "lat": float(s["lat"]), "lng": float(s["lng"])}
+        for s in stops
+    ]
+    coords_list: List[Tuple[float, float]] = [(start_lat, start_lng)] + [
+        (float(s["lat"]), float(s["lng"])) for s in stops
+    ]
+    end_idx: Optional[int] = None
+    if end_pt is not None:
+        nodes.append({"address": route.get("end_address") or "", "lat": end_pt[0], "lng": end_pt[1]})
+        coords_list.append(end_pt)
+        end_idx = len(coords_list) - 1
+
+    dur_sec, dist_m, _ = await build_vehicle_matrices(coords_list, vehicle_clean)
+    stop_node_indices = list(range(1, 1 + len(stops)))
+
+    raw_alts = generate_alternative_sequences(
+        nodes=nodes,
+        stop_nodes=stop_node_indices,
+        base_order=stop_node_indices,
+        dur_sec=dur_sec,
+        dist_m=dist_m,
+        vehicle=vehicle_clean,
+        start_node=0,
+        end_node=end_idx,
+        max_alternatives=2,
+    )
+
+    total_pkgs = sum(int(s.get("packages_count") or 1) for s in stops)
+    svc_min = service_minutes(len(stops), total_pkgs)
+
+    options: List[Dict] = []
+    for idx_opt, alt in enumerate(raw_alts, start=1):
+        ordered_stops = []
+        for seq, node_idx in enumerate(alt["order"], start=1):
+            st_copy = dict(stops[node_idx - 1])
+            st_copy["index"] = seq
+            ordered_stops.append(st_copy)
+
+        full_path: List[Tuple[float, float]] = [(start_lat, start_lng)] + [
+            (float(s["lat"]), float(s["lng"])) for s in ordered_stops
+        ]
+        if end_pt is not None:
+            full_path.append(end_pt)
+
+        metrics = await compute_path_metrics(full_path, vehicle_clean)
+        options.append({
+            "id": f"alt-{idx_opt}",
+            "label": alt["label"],
+            "description": alt["description"],
+            "first_streets": alt["first_streets"],
+            "total_distance_km": metrics["distance_km"],
+            "total_duration_min": round(metrics["travel_min"] + svc_min, 1),
+            "route_geometry": metrics["geometry"],
+            "stops": ordered_stops,
+        })
+
+    return {"original": route, "alternatives": options}
+
+
+def select_solo_route_alternative(
+    route_id: str,
+    stops: List[Dict],
+    route_geometry: Optional[Dict],
+    total_distance_km: float,
+    total_duration_min: float,
+) -> Optional[Dict]:
+    """Aplica a alternativa escolhida pelo usuário na Rota Rápida e inicia a rota."""
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+
+    clean_stops = []
+    for seq, st in enumerate(stops or [], start=1):
+        st_copy = dict(st)
+        st_copy["index"] = seq
+        clean_stops.append(st_copy)
+
+    route["stops"] = clean_stops
+    route["route_geometry"] = route_geometry
+    route["total_distance_km"] = round(float(total_distance_km or 0.0), 2)
+    route["total_duration_min"] = round(float(total_duration_min or 0.0), 1)
+    route["total_stops"] = len(clean_stops)
+    route.update(_compute_solo_package_counts(clean_stops))
+    if not route.get("started_at"):
+        route["started_at"] = datetime.now().isoformat()
+
     _save_solo_route(route)
     return route
 
@@ -924,6 +1593,117 @@ async def edit_solo_route_stops(
     return route
 
 
+async def generate_solo_route_alternatives(route_id: str) -> Optional[Dict]:
+    """
+    Gera 1 ou 2 rotas alternativas estilo Waze para uma Rota Rápida existente,
+    sem alterar a rota atual até que o usuário escolha trocar.
+    """
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+
+    stops = list(route.get("stops") or [])
+    if len(stops) < 2:
+        return {"original": route, "alternatives": []}
+
+    vehicle_clean = "bike" if (route.get("vehicle") or "car").lower() == "bike" else "car"
+    start_lat = float(route["start_lat"])
+    start_lng = float(route["start_lng"])
+    end_pt = None
+    if route.get("end_lat") is not None and route.get("end_lng") is not None:
+        end_pt = (float(route["end_lat"]), float(route["end_lng"]))
+
+    nodes: List[Dict] = [{"address": route.get("start_address") or "", "lat": start_lat, "lng": start_lng}] + [
+        {"address": s.get("address") or "", "lat": float(s["lat"]), "lng": float(s["lng"])}
+        for s in stops
+    ]
+    coords_list: List[Tuple[float, float]] = [(start_lat, start_lng)] + [
+        (float(s["lat"]), float(s["lng"])) for s in stops
+    ]
+    end_idx: Optional[int] = None
+    if end_pt is not None:
+        nodes.append({"address": route.get("end_address") or "", "lat": end_pt[0], "lng": end_pt[1]})
+        coords_list.append(end_pt)
+        end_idx = len(coords_list) - 1
+
+    dur_sec, dist_m, _ = await build_vehicle_matrices(coords_list, vehicle_clean)
+    stop_node_indices = list(range(1, 1 + len(stops)))
+
+    raw_alts = generate_alternative_sequences(
+        nodes=nodes,
+        stop_nodes=stop_node_indices,
+        base_order=stop_node_indices,
+        dur_sec=dur_sec,
+        dist_m=dist_m,
+        vehicle=vehicle_clean,
+        start_node=0,
+        end_node=end_idx,
+        max_alternatives=2,
+    )
+
+    total_pkgs = sum(int(s.get("packages_count") or 1) for s in stops)
+    svc_min = service_minutes(len(stops), total_pkgs)
+
+    options: List[Dict] = []
+    for idx_opt, alt in enumerate(raw_alts, start=1):
+        ordered_stops = []
+        for seq, node_idx in enumerate(alt["order"], start=1):
+            st_copy = dict(stops[node_idx - 1])
+            st_copy["index"] = seq
+            ordered_stops.append(st_copy)
+
+        full_path: List[Tuple[float, float]] = [(start_lat, start_lng)] + [
+            (float(s["lat"]), float(s["lng"])) for s in ordered_stops
+        ]
+        if end_pt is not None:
+            full_path.append(end_pt)
+
+        metrics = await compute_path_metrics(full_path, vehicle_clean)
+        options.append({
+            "id": f"alt-{idx_opt}",
+            "label": alt["label"],
+            "description": alt["description"],
+            "first_streets": alt["first_streets"],
+            "total_distance_km": metrics["distance_km"],
+            "total_duration_min": round(metrics["travel_min"] + svc_min, 1),
+            "route_geometry": metrics["geometry"],
+            "stops": ordered_stops,
+        })
+
+    return {"original": route, "alternatives": options}
+
+
+def select_solo_route_alternative(
+    route_id: str,
+    stops: List[Dict],
+    route_geometry: Optional[Dict],
+    total_distance_km: float,
+    total_duration_min: float,
+) -> Optional[Dict]:
+    """Aplica a alternativa escolhida pelo usuário na Rota Rápida e inicia a rota."""
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+
+    clean_stops = []
+    for seq, st in enumerate(stops or [], start=1):
+        st_copy = dict(st)
+        st_copy["index"] = seq
+        clean_stops.append(st_copy)
+
+    route["stops"] = clean_stops
+    route["route_geometry"] = route_geometry
+    route["total_distance_km"] = round(float(total_distance_km or 0.0), 2)
+    route["total_duration_min"] = round(float(total_duration_min or 0.0), 1)
+    route["total_stops"] = len(clean_stops)
+    route.update(_compute_solo_package_counts(clean_stops))
+    if not route.get("started_at"):
+        route["started_at"] = datetime.now().isoformat()
+
+    _save_solo_route(route)
+    return route
+
+
 async def reoptimize_solo_route_from_gps(
     route_id: str,
     gps_lat: float,
@@ -997,6 +1777,117 @@ async def reoptimize_solo_route_from_gps(
     route["total_distance_km"] = metrics["distance_km"]
     route["total_duration_min"] = round(metrics["travel_min"] + service_minutes(rem_stops_cnt, rem_pkgs_cnt), 1)
     route.update(_compute_solo_package_counts(final_stops))
+
+    _save_solo_route(route)
+    return route
+
+
+async def generate_solo_route_alternatives(route_id: str) -> Optional[Dict]:
+    """
+    Gera 1 ou 2 rotas alternativas estilo Waze para uma Rota Rápida existente,
+    sem alterar a rota atual até que o usuário escolha trocar.
+    """
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+
+    stops = list(route.get("stops") or [])
+    if len(stops) < 2:
+        return {"original": route, "alternatives": []}
+
+    vehicle_clean = "bike" if (route.get("vehicle") or "car").lower() == "bike" else "car"
+    start_lat = float(route["start_lat"])
+    start_lng = float(route["start_lng"])
+    end_pt = None
+    if route.get("end_lat") is not None and route.get("end_lng") is not None:
+        end_pt = (float(route["end_lat"]), float(route["end_lng"]))
+
+    nodes: List[Dict] = [{"address": route.get("start_address") or "", "lat": start_lat, "lng": start_lng}] + [
+        {"address": s.get("address") or "", "lat": float(s["lat"]), "lng": float(s["lng"])}
+        for s in stops
+    ]
+    coords_list: List[Tuple[float, float]] = [(start_lat, start_lng)] + [
+        (float(s["lat"]), float(s["lng"])) for s in stops
+    ]
+    end_idx: Optional[int] = None
+    if end_pt is not None:
+        nodes.append({"address": route.get("end_address") or "", "lat": end_pt[0], "lng": end_pt[1]})
+        coords_list.append(end_pt)
+        end_idx = len(coords_list) - 1
+
+    dur_sec, dist_m, _ = await build_vehicle_matrices(coords_list, vehicle_clean)
+    stop_node_indices = list(range(1, 1 + len(stops)))
+
+    raw_alts = generate_alternative_sequences(
+        nodes=nodes,
+        stop_nodes=stop_node_indices,
+        base_order=stop_node_indices,
+        dur_sec=dur_sec,
+        dist_m=dist_m,
+        vehicle=vehicle_clean,
+        start_node=0,
+        end_node=end_idx,
+        max_alternatives=2,
+    )
+
+    total_pkgs = sum(int(s.get("packages_count") or 1) for s in stops)
+    svc_min = service_minutes(len(stops), total_pkgs)
+
+    options: List[Dict] = []
+    for idx_opt, alt in enumerate(raw_alts, start=1):
+        ordered_stops = []
+        for seq, node_idx in enumerate(alt["order"], start=1):
+            st_copy = dict(stops[node_idx - 1])
+            st_copy["index"] = seq
+            ordered_stops.append(st_copy)
+
+        full_path: List[Tuple[float, float]] = [(start_lat, start_lng)] + [
+            (float(s["lat"]), float(s["lng"])) for s in ordered_stops
+        ]
+        if end_pt is not None:
+            full_path.append(end_pt)
+
+        metrics = await compute_path_metrics(full_path, vehicle_clean)
+        options.append({
+            "id": f"alt-{idx_opt}",
+            "label": alt["label"],
+            "description": alt["description"],
+            "first_streets": alt["first_streets"],
+            "total_distance_km": metrics["distance_km"],
+            "total_duration_min": round(metrics["travel_min"] + svc_min, 1),
+            "route_geometry": metrics["geometry"],
+            "stops": ordered_stops,
+        })
+
+    return {"original": route, "alternatives": options}
+
+
+def select_solo_route_alternative(
+    route_id: str,
+    stops: List[Dict],
+    route_geometry: Optional[Dict],
+    total_distance_km: float,
+    total_duration_min: float,
+) -> Optional[Dict]:
+    """Aplica a alternativa escolhida pelo usuário na Rota Rápida e inicia a rota."""
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+
+    clean_stops = []
+    for seq, st in enumerate(stops or [], start=1):
+        st_copy = dict(st)
+        st_copy["index"] = seq
+        clean_stops.append(st_copy)
+
+    route["stops"] = clean_stops
+    route["route_geometry"] = route_geometry
+    route["total_distance_km"] = round(float(total_distance_km or 0.0), 2)
+    route["total_duration_min"] = round(float(total_duration_min or 0.0), 1)
+    route["total_stops"] = len(clean_stops)
+    route.update(_compute_solo_package_counts(clean_stops))
+    if not route.get("started_at"):
+        route["started_at"] = datetime.now().isoformat()
 
     _save_solo_route(route)
     return route

@@ -280,6 +280,8 @@ def sequence_stops_by_street(
     start_node: Optional[int] = None,
     end_node: Optional[int] = None,
     time_limit_s: Optional[int] = None,
+    forced_first_segment: Optional[int] = None,
+    dist_priority: bool = False,
 ) -> List[int]:
     """
     Retorna a ordem ótima das paradas (`stop_nodes`) respeitando a lógica de trechos de rua.
@@ -294,6 +296,10 @@ def sequence_stops_by_street(
 
     vehicle_clean = "car" if vehicle == "car" else "bike"
     model = _CostModel(nodes, dur_sec, dist_m, vehicle_clean)
+    if dist_priority:
+        # Variante focada em menor distância percorrida (útil para gerar alternativa econômica)
+        old_drive = model.drive
+        model.drive = lambda a, b: (0.0 if a == b else float(dist_m[a][b] or 0.0) * 1.5 + float(dur_sec[a][b] or 0.0) * 1.0)
     segments = build_street_segments(nodes, stop_nodes)
 
     # Variantes: cada trecho com >1 parada pode ser percorrido nos dois sentidos
@@ -312,7 +318,10 @@ def sequence_stops_by_street(
     def start_cost(v: int) -> float:
         entry = variants[v][1][0]
         base = model.drive(start_node, entry) if start_node is not None else 0.0
-        return base + internal_cost[v]
+        penalty = 0.0
+        if forced_first_segment is not None and variants[v][0] != forced_first_segment:
+            penalty = 10 ** 6
+        return base + internal_cost[v] + penalty
 
     def transfer_cost(u: int, v: int) -> float:
         if variants[u][0] == variants[v][0]:
@@ -349,6 +358,124 @@ def sequence_stops_by_street(
         f"→ ruas na ordem: {[segments[variants[v][0]].street_key for v in order_variants]}"
     )
     return ordered
+
+
+def generate_alternative_sequences(
+    nodes: Sequence[Dict],
+    stop_nodes: Sequence[int],
+    base_order: Sequence[int],
+    dur_sec: Sequence[Sequence[float]],
+    dist_m: Sequence[Sequence[float]],
+    vehicle: str = "bike",
+    start_node: Optional[int] = None,
+    end_node: Optional[int] = None,
+    max_alternatives: int = 2,
+) -> List[Dict]:
+    """
+    Gera até `max_alternatives` (padrão 2) rotas alternativas válidas e distintas
+    da `base_order`, reutilizando exatamente a mesma matriz já calculada:
+    - Entrando por outros trechos próximos (ex.: outro acesso ao bairro)
+    - Priorizando menor KM rodado / sentido inverso de circuito
+    """
+    stop_nodes = list(stop_nodes)
+    base_list = list(base_order)
+    if len(stop_nodes) <= 2:
+        return []
+
+    vehicle_clean = "car" if vehicle == "car" else "bike"
+    segments = build_street_segments(nodes, stop_nodes)
+    if len(segments) <= 1:
+        return []
+
+    base_cost = route_cost(base_list, nodes, dur_sec, dist_m, vehicle_clean, start_node, end_node)
+    base_first_street = normalize_street_key(
+        nodes[base_list[0]].get("address") or "",
+        nodes[base_list[0]]["lat"],
+        nodes[base_list[0]]["lng"],
+    )
+
+    # Ordena trechos candidatos pela distância a partir da partida (excluindo a rua inicial da rota padrão)
+    model = _CostModel(nodes, dur_sec, dist_m, vehicle_clean)
+    seg_candidates = []
+    for s_idx, seg in enumerate(segments):
+        if seg.street_key == base_first_street:
+            continue
+        entry_cost = min(
+            model.drive(start_node, seg.nodes[0]) if start_node is not None else 0.0,
+            model.drive(start_node, seg.nodes[-1]) if start_node is not None else 0.0,
+        )
+        seg_candidates.append((entry_cost, s_idx, seg.street_key))
+    seg_candidates.sort(key=lambda x: x[0])
+
+    seen_orders = {tuple(base_list)}
+    alternatives: List[Dict] = []
+
+    def _try_add(label: str, desc: str, cand_order: List[int]) -> None:
+        if len(alternatives) >= max_alternatives:
+            return
+        t_ord = tuple(cand_order)
+        if t_ord in seen_orders or len(cand_order) != len(base_list):
+            return
+        c = route_cost(cand_order, nodes, dur_sec, dist_m, vehicle_clean, start_node, end_node)
+        if base_cost > 0 and c > max(base_cost * 1.45, base_cost + 6000.0):
+            return
+        seen_orders.add(t_ord)
+        # Primeiras 3 ruas distintas da alternativa para resumo estilo Waze
+        first_streets: List[str] = []
+        for idx in cand_order:
+            sk = (nodes[idx].get("address") or "").split(",")[0].strip()
+            if sk and sk not in first_streets:
+                first_streets.append(sk)
+            if len(first_streets) >= 3:
+                break
+        alternatives.append({
+            "label": label,
+            "description": desc,
+            "order": cand_order,
+            "first_streets": first_streets,
+        })
+
+    # 1. Alternativa por outra entrada próxima (2º e 3º acessos)
+    for rank, (_, s_idx, s_key) in enumerate(seg_candidates[:3], start=1):
+        cand = sequence_stops_by_street(
+            nodes,
+            stop_nodes,
+            dur_sec,
+            dist_m,
+            vehicle=vehicle_clean,
+            start_node=start_node,
+            end_node=end_node,
+            time_limit_s=2,
+            forced_first_segment=s_idx,
+        )
+        _try_add(
+            f"Alternativa {len(alternatives) + 1}",
+            f"Entrando por {s_key.title()}",
+            cand,
+        )
+        if len(alternatives) >= max_alternatives:
+            break
+
+    # 2. Alternativa focada em menor distância (KM) caso ainda falte opção
+    if len(alternatives) < max_alternatives:
+        cand_km = sequence_stops_by_street(
+            nodes,
+            stop_nodes,
+            dur_sec,
+            dist_m,
+            vehicle=vehicle_clean,
+            start_node=start_node,
+            end_node=end_node,
+            time_limit_s=2,
+            dist_priority=True,
+        )
+        _try_add(
+            f"Alternativa {len(alternatives) + 1}",
+            "Trajeto focado em menor KM",
+            cand_km,
+        )
+
+    return alternatives
 
 
 def _solve_gtsp_ortools(

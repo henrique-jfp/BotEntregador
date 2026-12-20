@@ -12,6 +12,7 @@ import {
   ExternalLink,
   FileSpreadsheet,
   Flag,
+  GitBranch,
   Map as MapIcon,
   MapPin,
   Mic,
@@ -654,6 +655,67 @@ export default function SoloRouteView({ onGoToHistory }) {
   }
 
   const [reoptimizingGps, setReoptimizingGps] = useState(false)
+  const [loadingAlts, setLoadingAlts] = useState(false)
+  const [altOptions, setAltOptions] = useState(null) // null | { alternatives: [] }
+  const [selectedAltId, setSelectedAltId] = useState('original')
+  const [applyingAlt, setApplyingAlt] = useState(false)
+
+  const handleLoadAlternatives = async () => {
+    if (!activeRoute || loadingAlts) return
+    setLoadingAlts(true)
+    setErrorMsg('')
+    try {
+      const { ok, json, error } = await fetchSafe(`/solo-routes/${activeRoute.id}/alternatives`, {
+        method: 'POST',
+      })
+      if (!ok) throw new Error(json?.detail || error || 'Não foi possível gerar rotas alternativas')
+      const alts = json?.alternatives || []
+      setAltOptions(alts)
+      setSelectedAltId(alts.length > 0 ? alts[0].id : 'original')
+    } catch (err) {
+      setErrorMsg(err.message || 'Erro ao buscar rotas alternativas')
+    } finally {
+      setLoadingAlts(false)
+    }
+  }
+
+  const handleConfirmAlternative = async () => {
+    if (!activeRoute || applyingAlt) return
+    if (selectedAltId === 'original') {
+      setAltOptions(null)
+      return
+    }
+    const chosen = (altOptions || []).find((a) => a.id === selectedAltId)
+    if (!chosen) {
+      setAltOptions(null)
+      return
+    }
+    setApplyingAlt(true)
+    setErrorMsg('')
+    try {
+      const { ok, json, error } = await fetchSafe(`/solo-routes/${activeRoute.id}/select-alternative`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          stops: chosen.stops,
+          route_geometry: chosen.route_geometry || null,
+          total_distance_km: chosen.total_distance_km,
+          total_duration_min: chosen.total_duration_min,
+        }),
+      })
+      if (!ok || !json?.route) throw new Error(json?.detail || error || 'Erro ao aplicar rota alternativa')
+      setActiveRoute(json.route)
+      setAltOptions(null)
+      setSelectedAltId('original')
+      if (notifBarActive) {
+        await triggerNotifBarForRoute(json.route, false)
+      }
+    } catch (err) {
+      setErrorMsg(err.message || 'Falha ao aplicar alternativa')
+    } finally {
+      setApplyingAlt(false)
+    }
+  }
 
   const handleReoptimizeFromGps = () => {
     if (!activeRoute || reoptimizingGps) return
@@ -1245,15 +1307,119 @@ export default function SoloRouteView({ onGoToHistory }) {
 
         {/* Botão Iniciar Rota (antes de começar a contar o tempo) */}
         {!isStarted && !isFinished && (
-          <button
-            type="button"
-            disabled={startingRoute}
-            onClick={handleStartRoute}
-            className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white font-black text-base shadow-lg flex items-center justify-center gap-2 transition active:scale-95 disabled:opacity-60"
-          >
-            <Play size={20} className="fill-current" />
-            {startingRoute ? 'Iniciando...' : 'Iniciar Rota Agora (Começar Cronômetro)'}
-          </button>
+          <div className="space-y-2">
+            <button
+              type="button"
+              disabled={startingRoute}
+              onClick={handleStartRoute}
+              className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white font-black text-base shadow-lg flex items-center justify-center gap-2 transition active:scale-95 disabled:opacity-60"
+            >
+              <Play size={20} className="fill-current" />
+              {startingRoute ? 'Iniciando...' : 'Iniciar Rota Agora (Começar Cronômetro)'}
+            </button>
+
+            {stops.length >= 2 && !altOptions && (
+              <button
+                type="button"
+                disabled={loadingAlts}
+                onClick={handleLoadAlternatives}
+                className="w-full py-2.5 rounded-xl bg-slate-100 dark:bg-[#0F172A] hover:bg-slate-200 dark:hover:bg-[#1E293B] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#334155] font-bold text-xs flex items-center justify-center gap-1.5 transition disabled:opacity-60"
+              >
+                <GitBranch size={14} className={loadingAlts ? 'animate-pulse text-sky-500' : 'text-sky-500'} />
+                {loadingAlts ? 'Calculando opções alternativas...' : 'Ver rotas alternativas (estilo Waze)'}
+              </button>
+            )}
+
+            {altOptions && (
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#0F172A]/80 border border-sky-500/30 space-y-2.5 animate-fade-in">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-black uppercase tracking-wider text-sky-600 dark:text-sky-400 flex items-center gap-1.5">
+                    <GitBranch size={14} /> Escolha sua rota (prévia no mapa)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => { setAltOptions(null); setSelectedAltId('original') }}
+                    className="text-xs font-bold text-slate-400 hover:text-slate-600"
+                  >
+                    Fechar
+                  </button>
+                </div>
+
+                {altOptions.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Nenhuma alternativa diferente vantajosa encontrada para estas paradas — a rota original já é a melhor opção.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {/* Opção Original */}
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAltId('original')}
+                      className={`w-full text-left p-2.5 rounded-xl border transition ${
+                        selectedAltId === 'original'
+                          ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/30'
+                          : 'border-slate-200 dark:border-[#334155] bg-white dark:bg-[#1E293B]/60'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-xs font-black">
+                        <span className="text-emerald-700 dark:text-emerald-300">Padrão (Mais rápida)</span>
+                        <span className="text-slate-700 dark:text-slate-200">
+                          {activeRoute.total_distance_km} km • ~{Math.round(activeRoute.total_duration_min)} min
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                        Começa por: {stops.slice(0, 3).map((s) => (s.address || '').split(',')[0]).join(' → ')}
+                      </p>
+                    </button>
+
+                    {/* Alternativas 1 e 2 */}
+                    {altOptions.map((alt) => (
+                      <button
+                        key={alt.id}
+                        type="button"
+                        onClick={() => setSelectedAltId(alt.id)}
+                        className={`w-full text-left p-2.5 rounded-xl border transition ${
+                          selectedAltId === alt.id
+                            ? 'border-sky-500 bg-sky-50/80 dark:bg-sky-950/30'
+                            : 'border-slate-200 dark:border-[#334155] bg-white dark:bg-[#1E293B]/60'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-xs font-black">
+                          <span className="text-sky-700 dark:text-sky-300">{alt.label} — {alt.description}</span>
+                          <span className="text-slate-700 dark:text-slate-200">
+                            {alt.total_distance_km} km • ~{Math.round(alt.total_duration_min)} min
+                          </span>
+                        </div>
+                        {alt.first_streets?.length > 0 && (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                            Começa por: {alt.first_streets.join(' → ')}
+                          </p>
+                        )}
+                      </button>
+                    ))}
+
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => { setAltOptions(null); setSelectedAltId('original') }}
+                        className="py-2.5 rounded-xl bg-slate-200 dark:bg-[#1E293B] text-slate-700 dark:text-slate-200 font-bold text-xs"
+                      >
+                        Manter original
+                      </button>
+                      <button
+                        type="button"
+                        disabled={applyingAlt || selectedAltId === 'original'}
+                        onClick={handleConfirmAlternative}
+                        className="py-2.5 rounded-xl bg-sky-500 hover:bg-sky-600 text-white font-black text-xs disabled:opacity-50"
+                      >
+                        {applyingAlt ? 'Aplicando...' : 'Usar esta e iniciar'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         )}
 
         {/* Barra de progresso */}
@@ -1275,12 +1441,20 @@ export default function SoloRouteView({ onGoToHistory }) {
         </div>
       </div>
 
-      {/* Mapa Interativo com todos os pontos e trajeto */}
-      {showMap && (
-        <div className="card-premium p-2">
-          <SoloRouteMap route={activeRoute} nextStopIndex={nextStop?.index ?? null} />
-        </div>
-      )}
+      {/* Mapa Interativo com todos os pontos e trajeto (prévia da alternativa selecionada se aberta) */}
+      {showMap && (() => {
+        const previewAlt = altOptions && selectedAltId !== 'original'
+          ? altOptions.find((a) => a.id === selectedAltId)
+          : null
+        const mapRoute = previewAlt
+          ? { ...activeRoute, stops: previewAlt.stops, route_geometry: previewAlt.route_geometry }
+          : activeRoute
+        return (
+          <div className="card-premium p-2">
+            <SoloRouteMap route={mapRoute} nextStopIndex={nextStop?.index ?? null} />
+          </div>
+        )
+      })()}
 
       {warningMsg && (
         <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-900/20 text-amber-800 dark:text-amber-300 text-xs font-medium">

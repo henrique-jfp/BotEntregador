@@ -18,11 +18,13 @@ from bot_multidelivery.services.solo_route_service import (
     delete_solo_route,
     edit_solo_route_stops,
     finish_solo_route,
+    generate_solo_route_alternatives,
     get_active_solo_route,
     get_solo_route,
     list_solo_routes,
     mark_all_pending_solo_delivered,
     reoptimize_solo_route_from_gps,
+    select_solo_route_alternative,
     start_solo_route,
     update_solo_package_status,
     update_solo_stop_status,
@@ -531,6 +533,37 @@ class GpsReoptimizeInput(BaseModel):
 async def reoptimize_solo_from_gps(route_id: str, data: GpsReoptimizeInput):
     """Reotimiza as paradas pendentes da Rota Rápida a partir da posição atual do GPS."""
     route = await reoptimize_solo_route_from_gps(route_id, data.lat, data.lng)
+    if not route:
+        raise HTTPException(status_code=404, detail="Rota não encontrada")
+    return {"status": "success", "route": route}
+
+
+class SelectAlternativeInput(BaseModel):
+    stops: List[Dict]
+    route_geometry: Optional[Dict] = None
+    total_distance_km: float
+    total_duration_min: float
+
+
+@router.post("/{route_id}/alternatives")
+async def get_solo_alternatives(route_id: str):
+    """Gera 1 ou 2 rotas alternativas estilo Waze para a Rota Rápida."""
+    result = await generate_solo_route_alternatives(route_id)
+    if not result:
+        raise HTTPException(status_code=404, detail="Rota não encontrada")
+    return {"status": "success", **result}
+
+
+@router.post("/{route_id}/select-alternative")
+async def apply_solo_alternative(route_id: str, data: SelectAlternativeInput):
+    """Aplica uma rota alternativa escolhida e inicia a rota."""
+    route = select_solo_route_alternative(
+        route_id=route_id,
+        stops=data.stops,
+        route_geometry=data.route_geometry,
+        total_distance_km=data.total_distance_km,
+        total_duration_min=data.total_duration_min,
+    )
     if not route:
         raise HTTPException(status_code=404, detail="Rota não encontrada")
     return {"status": "success", "route": route}
