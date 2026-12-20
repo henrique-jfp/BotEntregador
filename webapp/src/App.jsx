@@ -151,6 +151,16 @@ function App() {
     }
   }
 
+  useEffect(() => {
+    if (roleInfo?.role !== 'admin' || activeTab !== 'dashboard') return
+    fetchWithAuth(`/admin/stats?period=${dashboardPeriod}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data) setAdminStats(data)
+      })
+      .catch(() => {})
+  }, [activeTab, dashboardPeriod, roleInfo?.role])
+
   const handleRefresh = () => {
     if (tgUser?.id) {
       setLoadingProgress(0);
