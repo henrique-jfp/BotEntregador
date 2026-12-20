@@ -130,7 +130,7 @@ export default function SoloRouteMap({ route, nextStopIndex = null, selectedStop
 
     return {
       polylineCoords: poly,
-      boundsPoints: [...pts, ...poly],
+      boundsPoints: pts,
       center: pts[0] || [-22.9068, -43.1729],
       showEndPin: hasEnd,
     }
@@ -146,10 +146,10 @@ export default function SoloRouteMap({ route, nextStopIndex = null, selectedStop
       <button
         type="button"
         onClick={() => fitTriggerRef.current && fitTriggerRef.current()}
-        title="Enquadrar rota inteira"
+        title="Centralizar nas paradas"
         className="absolute top-2.5 right-2.5 z-[400] px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-[#0F172A]/95 text-gray-800 dark:text-white text-xs font-bold shadow-md border border-gray-200 dark:border-[#334155] flex items-center gap-1 hover:bg-emerald-50"
       >
-        <Maximize2 size={13} /> Ver rota toda
+        <Maximize2 size={13} /> Centralizar paradas
       </button>
 
       <MapContainer
