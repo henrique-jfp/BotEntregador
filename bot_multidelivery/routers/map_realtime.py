@@ -206,37 +206,6 @@ async def get_map_realtime(session_id: str):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@router.get("/realtime/active")
-async def get_active_map_session():
-    """
-    Retorna a sessão ativa para o mapa em tempo real
-    """
-    try:
-        session = session_manager.get_active_session()
-        if not session:
-            # fallback: última sessão não finalizada
-            candidates = [s for s in session_manager.sessions if not s.is_finalized]
-            if candidates:
-                candidates.sort(key=lambda s: s.created_at, reverse=True)
-                session = candidates[0]
-            else:
-                raise HTTPException(status_code=404, detail="Nenhuma sessão ativa")
-
-        return {
-            "status": "success",
-            "session_id": session.session_id,
-            "session_name": session.session_name,
-            "date": session.date,
-            "routes_count": len(session.routes),
-            "total_packages": session.total_packages
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"❌ Erro ao buscar sessão ativa do mapa: {str(e)}")
-        raise HTTPException(status_code=400, detail=str(e))
-
-
 @router.websocket("/ws/{session_id}")
 async def websocket_map_updates(websocket: WebSocket, session_id: str):
     """

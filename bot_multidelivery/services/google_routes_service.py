@@ -8,8 +8,11 @@ Serviço de Roteirização com Google Routes API v2 (computeRouteMatrix + comput
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
+import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
@@ -18,6 +21,57 @@ logger = logging.getLogger(__name__)
 
 _ROUTES_MATRIX_URL = "https://routes.googleapis.com/distanceMatrix/v2:computeRouteMatrix"
 _ROUTES_COMPUTE_URL = "https://routes.googleapis.com/directions/v2:computeRoutes"
+
+_MATRIX_CACHE_PATH = Path("data/google_matrix_cache.json")
+# TTL do cache por par (seg): curto para carro (trânsito ao vivo), longo para bike
+_CAR_CACHE_TTL_SEC = 20 * 60
+_BIKE_CACHE_TTL_SEC = 12 * 3600
+_MAX_CACHE_ENTRIES = 8000
+_memory_matrix_cache: Optional[Dict[str, Dict[str, float]]] = None
+
+
+def _load_matrix_cache() -> Dict[str, Dict[str, float]]:
+    global _memory_matrix_cache
+    if _memory_matrix_cache is not None:
+        return _memory_matrix_cache
+    if _MATRIX_CACHE_PATH.exists():
+        try:
+            with open(_MATRIX_CACHE_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    _memory_matrix_cache = data
+                    return _memory_matrix_cache
+        except Exception:
+            pass
+    _memory_matrix_cache = {}
+    return _memory_matrix_cache
+
+
+def _save_matrix_cache() -> None:
+    if _memory_matrix_cache is None:
+        return
+    try:
+        now = time.time()
+        # Limpa entradas expiradas antes de gravar
+        cleaned = {
+            k: v
+            for k, v in _memory_matrix_cache.items()
+            if isinstance(v, dict) and v.get("exp", 0) > now
+        }
+        if len(cleaned) > _MAX_CACHE_ENTRIES:
+            sorted_items = sorted(cleaned.items(), key=lambda kv: kv[1].get("exp", 0), reverse=True)
+            cleaned = dict(sorted_items[:_MAX_CACHE_ENTRIES])
+        _memory_matrix_cache.clear()
+        _memory_matrix_cache.update(cleaned)
+        _MATRIX_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with open(_MATRIX_CACHE_PATH, "w", encoding="utf-8") as f:
+            json.dump(_memory_matrix_cache, f)
+    except Exception as exc:
+        logger.debug(f"Falha ao salvar cache da matriz Google: {exc}")
+
+
+def _pair_key(vehicle: str, a: Tuple[float, float], b: Tuple[float, float]) -> str:
+    return f"{vehicle}:{a[0]:.5f},{a[1]:.5f}->{b[0]:.5f},{b[1]:.5f}"
 
 
 def get_google_maps_api_key() -> Optional[str]:
@@ -90,10 +144,40 @@ async def compute_google_matrix_async(
         return None
 
     is_car = vehicle != "bike"
+    v_tag = "car" if is_car else "bike"
+    ttl_sec = _CAR_CACHE_TTL_SEC if is_car else _BIKE_CACHE_TTL_SEC
     block_size = 10 if is_car else 15
 
     distances_km: List[List[float]] = [[0.0] * n for _ in range(n)]
     durations_min: List[List[float]] = [[0.0] * n for _ in range(n)]
+
+    # 1. Reaproveita pares válidos do cache (evita estourar cota em reotimizações)
+    cache = _load_matrix_cache()
+    now = time.time()
+    missing_pairs = 0
+    block_needs_fetch: Dict[Tuple[int, int], bool] = {}
+
+    for o_s in range(0, n, block_size):
+        o_e = min(n, o_s + block_size)
+        for d_s in range(0, n, block_size):
+            d_e = min(n, d_s + block_size)
+            needs = False
+            for i in range(o_s, o_e):
+                for j in range(d_s, d_e):
+                    if i == j:
+                        continue
+                    entry = cache.get(_pair_key(v_tag, coords[i], coords[j]))
+                    if entry and entry.get("exp", 0) > now:
+                        distances_km[i][j] = float(entry["km"])
+                        durations_min[i][j] = float(entry["min"])
+                    else:
+                        needs = True
+                        missing_pairs += 1
+            block_needs_fetch[(o_s, d_s)] = needs
+
+    if missing_pairs == 0:
+        logger.info(f"⚡ Matriz Google ({v_tag}) {n}x{n} 100% atendida pelo cache.")
+        return distances_km, durations_min
 
     headers = {
         "Content-Type": "application/json",
@@ -101,12 +185,15 @@ async def compute_google_matrix_async(
         "X-Goog-FieldMask": "originIndex,destinationIndex,duration,distanceMeters,condition",
     }
 
-    sem = asyncio.Semaphore(5)
+    # Concorrência reduzida + espaçamento suave para evitar HTTP 429 (cota por minuto)
+    sem = asyncio.Semaphore(2)
+    cache_updated = False
 
     def _wp(lat: float, lng: float) -> Dict[str, Any]:
         return {"waypoint": {"location": {"latLng": {"latitude": float(lat), "longitude": float(lng)}}}}
 
     async def _fetch_block(client: httpx.AsyncClient, o_start: int, o_end: int, d_start: int, d_end: int) -> bool:
+        nonlocal cache_updated
         body: Dict[str, Any] = {
             "origins": [_wp(coords[i][0], coords[i][1]) for i in range(o_start, o_end)],
             "destinations": [_wp(coords[j][0], coords[j][1]) for j in range(d_start, d_end)],
@@ -116,38 +203,62 @@ async def compute_google_matrix_async(
             body["routingPreference"] = "TRAFFIC_AWARE"
 
         async with sem:
-            resp = await client.post(_ROUTES_MATRIX_URL, headers=headers, json=body)
-            if resp.status_code != 200:
-                logger.warning(f"⚠️ Google computeRouteMatrix HTTP {resp.status_code}: {resp.text[:200]}")
-                return False
-            items = resp.json()
-            if not isinstance(items, list):
-                return False
-            for item in items:
-                oi = o_start + int(item.get("originIndex", 0))
-                di = d_start + int(item.get("destinationIndex", 0))
-                if oi == di:
+            for attempt in range(3):
+                if attempt > 0:
+                    await asyncio.sleep(1.2 * attempt)
+                else:
+                    await asyncio.sleep(0.12)
+
+                resp = await client.post(_ROUTES_MATRIX_URL, headers=headers, json=body)
+                if resp.status_code in (429, 503) and attempt < 2:
+                    logger.info(f"⏳ Google computeRouteMatrix HTTP {resp.status_code}, aguardando retry ({attempt + 1}/2)...")
                     continue
-                if item.get("condition") == "ROUTE_EXISTS":
-                    dist_m = float(item.get("distanceMeters") or 0.0)
-                    dur_s = _parse_google_duration_sec(item.get("duration"))
-                    distances_km[oi][di] = dist_m / 1000.0
-                    durations_min[oi][di] = dur_s / 60.0
-            return True
+                if resp.status_code != 200:
+                    logger.warning(f"⚠️ Google computeRouteMatrix HTTP {resp.status_code}: {resp.text[:200]}")
+                    return False
+
+                items = resp.json()
+                if not isinstance(items, list):
+                    return False
+                exp_ts = time.time() + ttl_sec
+                for item in items:
+                    oi = o_start + int(item.get("originIndex", 0))
+                    di = d_start + int(item.get("destinationIndex", 0))
+                    if oi == di:
+                        continue
+                    if item.get("condition") == "ROUTE_EXISTS":
+                        dist_km_val = float(item.get("distanceMeters") or 0.0) / 1000.0
+                        dur_min_val = _parse_google_duration_sec(item.get("duration")) / 60.0
+                        distances_km[oi][di] = dist_km_val
+                        durations_min[oi][di] = dur_min_val
+                        cache[_pair_key(v_tag, coords[oi], coords[di])] = {
+                            "km": dist_km_val,
+                            "min": dur_min_val,
+                            "exp": exp_ts,
+                        }
+                        cache_updated = True
+                return True
+            return False
 
     try:
-        async with httpx.AsyncClient(timeout=18.0) as client:
+        async with httpx.AsyncClient(timeout=20.0) as client:
             tasks = []
             for o_s in range(0, n, block_size):
                 o_e = min(n, o_s + block_size)
                 for d_s in range(0, n, block_size):
+                    if not block_needs_fetch.get((o_s, d_s)):
+                        continue
                     d_e = min(n, d_s + block_size)
                     tasks.append(_fetch_block(client, o_s, o_e, d_s, d_e))
             results = await asyncio.gather(*tasks)
+            if cache_updated:
+                _save_matrix_cache()
             if not all(results):
                 return None
         return distances_km, durations_min
     except Exception as exc:
+        if cache_updated:
+            _save_matrix_cache()
         logger.warning(f"⚠️ Falha em compute_google_matrix_async: {exc}")
         return None
 
