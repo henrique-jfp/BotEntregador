@@ -653,6 +653,45 @@ export default function SoloRouteView({ onGoToHistory }) {
     }
   }
 
+  const [reoptimizingGps, setReoptimizingGps] = useState(false)
+
+  const handleReoptimizeFromGps = () => {
+    if (!activeRoute || reoptimizingGps) return
+    if (!navigator.geolocation) {
+      setErrorMsg('GPS não disponível neste navegador.')
+      return
+    }
+    setReoptimizingGps(true)
+    setErrorMsg('')
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          const { ok, json, error } = await fetchSafe(`/solo-routes/${activeRoute.id}/reoptimize-gps`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
+          })
+          if (!ok || !json?.route) {
+            throw new Error(json?.detail || error || 'Erro ao recalcular pelo GPS')
+          }
+          setActiveRoute(json.route)
+          if (notifBarActive) {
+            await triggerNotifBarForRoute(json.route, false)
+          }
+        } catch (err) {
+          setErrorMsg(err.message || 'Falha ao reotimizar do GPS')
+        } finally {
+          setReoptimizingGps(false)
+        }
+      },
+      (geoErr) => {
+        setReoptimizingGps(false)
+        setErrorMsg(`Não foi possível obter o GPS (${geoErr.message}).`)
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }
+    )
+  }
+
   const handleDeliverAllPending = async () => {
     if (!activeRoute) return
     const pendingCnt = (activeRoute.stops || []).filter((s) => s.status === 'pending').length
@@ -1486,7 +1525,19 @@ export default function SoloRouteView({ onGoToHistory }) {
             Ordem Otimizada da Rota
           </h3>
           {activeRoute.status === 'active' && (
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              {nextStop && (
+                <button
+                  type="button"
+                  disabled={reoptimizingGps}
+                  onClick={handleReoptimizeFromGps}
+                  className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-400 hover:bg-sky-500/25 disabled:opacity-50 transition"
+                  title="Reordena apenas as paradas pendentes a partir da sua localização atual"
+                >
+                  <Crosshair size={13} className={reoptimizingGps ? 'animate-spin' : ''} />
+                  {reoptimizingGps ? 'Recalculando...' : 'Recalcular do GPS'}
+                </button>
+              )}
               {notifSupported && (
                 <button
                   type="button"

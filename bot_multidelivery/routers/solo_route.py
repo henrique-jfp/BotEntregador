@@ -22,6 +22,7 @@ from bot_multidelivery.services.solo_route_service import (
     get_solo_route,
     list_solo_routes,
     mark_all_pending_solo_delivered,
+    reoptimize_solo_route_from_gps,
     start_solo_route,
     update_solo_package_status,
     update_solo_stop_status,
@@ -519,6 +520,20 @@ async def edit_route_stops(route_id: str, data: EditSoloStopsInput):
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Erro ao editar paradas: {e}")
+
+
+class GpsReoptimizeInput(BaseModel):
+    lat: float
+    lng: float
+
+
+@router.post("/{route_id}/reoptimize-gps")
+async def reoptimize_solo_from_gps(route_id: str, data: GpsReoptimizeInput):
+    """Reotimiza as paradas pendentes da Rota Rápida a partir da posição atual do GPS."""
+    route = await reoptimize_solo_route_from_gps(route_id, data.lat, data.lng)
+    if not route:
+        raise HTTPException(status_code=404, detail="Rota não encontrada")
+    return {"status": "success", "route": route}
 
 
 @router.delete("/{route_id}")

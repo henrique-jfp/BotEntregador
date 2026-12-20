@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
-  ArrowLeft, CheckCircle2, XCircle, RotateCcw, Navigation, MapPin, ChevronDown, ChevronUp, Package,
+  ArrowLeft, CheckCircle2, XCircle, RotateCcw, Navigation, MapPin, ChevronDown, ChevronUp, Package, Crosshair,
 } from 'lucide-react';
 import SoloRouteMap from './SoloRouteMap';
 import { fetchWithAuth } from '../api_client';
@@ -33,6 +33,7 @@ export default function SubrouteExecutor({
   const [busyStopId, setBusyStopId] = useState(null);
   const [failingStopId, setFailingStopId] = useState(null);
   const [showMap, setShowMap] = useState(true);
+  const [reoptimizingGps, setReoptimizingGps] = useState(false);
   const [selectedStopIndex, setSelectedStopIndex] = useState(null);
   const [expandedStopPackages, setExpandedStopPackages] = useState({});
   const [failingPkgKey, setFailingPkgKey] = useState(null);
@@ -206,23 +207,75 @@ export default function SubrouteExecutor({
     }
   }
 
+  const handleReoptimizeFromGps = () => {
+    if (!currentRoute || reoptimizingGps) return;
+    if (!navigator.geolocation) {
+      alert('GPS não disponível neste navegador.');
+      return;
+    }
+    setReoptimizingGps(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          const res = await fetchWithAuth(
+            `/api/routes/${sessionId}/${currentRoute.route_id || currentRoute.id}/reoptimize-gps`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
+            }
+          );
+          const data = await res.json();
+          if (!res.ok || !data?.route) {
+            throw new Error(data?.detail || 'Erro ao recalcular subrota pelo GPS');
+          }
+          setCurrentRoute(data.route);
+          if (onRouteUpdated) onRouteUpdated(data.route, null);
+        } catch (err) {
+          alert(err.message || 'Falha ao recalcular do GPS');
+        } finally {
+          setReoptimizingGps(false);
+        }
+      },
+      (geoErr) => {
+        setReoptimizingGps(false);
+        alert(`Não foi possível obter o GPS (${geoErr.message}).`);
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }
+    );
+  };
+
   return (
     <div className="space-y-4 pb-24 animate-fade-in">
       {/* Top Bar */}
       <div className="bg-white dark:bg-[#1E293B] rounded-2xl p-4 border border-gray-200 dark:border-[#334155] shadow-sm space-y-3">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
           <button
             onClick={onBack}
             className="inline-flex items-center gap-1.5 text-sm font-bold text-gray-600 dark:text-gray-300 hover:text-blue-600 px-2.5 py-1.5 rounded-lg bg-gray-100 dark:bg-gray-700"
           >
             <ArrowLeft size={16} /> Voltar às Subrotas
           </button>
-          <span
-            className="text-xs font-black text-white px-3 py-1 rounded-full shadow-sm"
-            style={{ backgroundColor: currentRoute?.color || '#3b82f6' }}
-          >
-            Rota {routeIndex + 1}
-          </span>
+          <div className="flex items-center gap-2">
+            {nextPendingStop && (
+              <button
+                type="button"
+                disabled={reoptimizingGps}
+                onClick={handleReoptimizeFromGps}
+                className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1.5 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-400 hover:bg-sky-500/25 disabled:opacity-50 transition"
+                title="Reordena os pacotes pendentes a partir da sua posição atual"
+              >
+                <Crosshair size={13} className={reoptimizingGps ? 'animate-spin' : ''} />
+                {reoptimizingGps ? 'Recalculando...' : 'Recalcular do GPS'}
+              </button>
+            )}
+            <span
+              className="text-xs font-black text-white px-3 py-1 rounded-full shadow-sm"
+              style={{ backgroundColor: currentRoute?.color || '#3b82f6' }}
+            >
+              Rota {routeIndex + 1}
+            </span>
+          </div>
         </div>
 
         <div>

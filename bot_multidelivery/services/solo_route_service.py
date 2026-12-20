@@ -922,3 +922,81 @@ async def edit_solo_route_stops(
 
     _save_solo_route(route)
     return route
+
+
+async def reoptimize_solo_route_from_gps(
+    route_id: str,
+    gps_lat: float,
+    gps_lng: float,
+) -> Optional[Dict]:
+    """
+    Reotimiza apenas as paradas ainda pendentes da Rota Rápida a partir da
+    posição atual do GPS do entregador, mantendo paradas já concluídas.
+    """
+    route = get_solo_route(route_id)
+    if not route:
+        return None
+
+    stops = list(route.get("stops") or [])
+    done_stops = [s for s in stops if s.get("status") in ("delivered", "failed")]
+    pending_stops = [s for s in stops if s.get("status") not in ("delivered", "failed")]
+
+    if len(pending_stops) < 2:
+        return route
+
+    vehicle_clean = "bike" if (route.get("vehicle") or "car").lower() == "bike" else "car"
+    end_pt = None
+    if route.get("end_lat") is not None and route.get("end_lng") is not None:
+        end_pt = (float(route["end_lat"]), float(route["end_lng"]))
+
+    seq_nodes: List[Dict] = [{"address": "", "lat": float(gps_lat), "lng": float(gps_lng)}] + [
+        {"address": s.get("address") or "", "lat": float(s["lat"]), "lng": float(s["lng"])}
+        for s in pending_stops
+    ]
+    nodes_coords: List[Tuple[float, float]] = [(float(gps_lat), float(gps_lng))] + [
+        (float(s["lat"]), float(s["lng"])) for s in pending_stops
+    ]
+    end_idx: Optional[int] = None
+    if end_pt is not None:
+        seq_nodes.append({"address": "", "lat": end_pt[0], "lng": end_pt[1]})
+        nodes_coords.append(end_pt)
+        end_idx = len(nodes_coords) - 1
+
+    dur_sec, dist_m, _ = await build_vehicle_matrices(nodes_coords, vehicle_clean)
+    stop_node_indices = list(range(1, 1 + len(pending_stops)))
+    stop_order = sequence_stops_by_street(
+        seq_nodes,
+        stop_node_indices,
+        dur_sec,
+        dist_m,
+        vehicle=vehicle_clean,
+        start_node=0,
+        end_node=end_idx,
+    )
+    ordered_pending = [pending_stops[i - 1] for i in stop_order]
+
+    final_stops = []
+    for seq, st in enumerate(done_stops + ordered_pending, start=1):
+        st_copy = dict(st)
+        st_copy["index"] = seq
+        final_stops.append(st_copy)
+
+    # Calcula geometria, KM e ETA do restante a partir do GPS atual
+    rem_path_coords: List[Tuple[float, float]] = [(float(gps_lat), float(gps_lng))] + [
+        (float(s["lat"]), float(s["lng"])) for s in ordered_pending
+    ]
+    if end_pt is not None:
+        rem_path_coords.append(end_pt)
+
+    metrics = await compute_path_metrics(rem_path_coords, vehicle_clean)
+    rem_stops_cnt = len(ordered_pending)
+    rem_pkgs_cnt = sum(int(s.get("packages_count") or 1) for s in ordered_pending)
+
+    route["stops"] = final_stops
+    route["route_geometry"] = metrics["geometry"] or route.get("route_geometry")
+    route["total_distance_km"] = metrics["distance_km"]
+    route["total_duration_min"] = round(metrics["travel_min"] + service_minutes(rem_stops_cnt, rem_pkgs_cnt), 1)
+    route.update(_compute_solo_package_counts(final_stops))
+
+    _save_solo_route(route)
+    return route

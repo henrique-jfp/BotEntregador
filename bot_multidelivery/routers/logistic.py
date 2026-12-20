@@ -515,6 +515,57 @@ async def change_subroute_vehicle(session_id: str, route_id: str, data: ChangeRo
     preview["percentage_load"] = round(len(route.optimized_order or []) / total_route_packages * 100)
     return {"status": "success", "route": preview}
 
+class SubrouteGpsReoptimizeInput(BaseModel):
+    lat: float
+    lng: float
+
+
+@router.post("/{session_id}/{route_id}/reoptimize-gps")
+async def reoptimize_subroute_from_gps(session_id: str, route_id: str, data: SubrouteGpsReoptimizeInput):
+    """Reotimiza os pacotes pendentes de uma subrota a partir da posição atual do GPS."""
+    session = session_manager.get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Sessão não encontrada")
+
+    route_idx = next((i for i, r in enumerate(session.routes) if str(r.id) == str(route_id)), None)
+    if route_idx is None:
+        raise HTTPException(status_code=404, detail="Subrota não encontrada")
+
+    route = session.routes[route_idx]
+    all_pts = list(route.optimized_order or [])
+    base_lat, base_lng = _resolve_and_persist_base(session, points=all_pts)
+
+    delivered_set = set(route.delivered_packages or [])
+    done_pts = [
+        p for p in all_pts
+        if p.package_id in delivered_set or getattr(p, "status", "pending") in ("delivered", "failed")
+    ]
+    pending_pts = [p for p in all_pts if p not in done_pts]
+
+    effective_return = bool(getattr(route, "return_to_base", False))
+    if pending_pts:
+        opt = await optimize_subroute_points(
+            pending_pts,
+            float(data.lat),
+            float(data.lng),
+            vehicle=getattr(route, "vehicle", "bike") or "bike",
+            return_to_base=effective_return,
+            end_lat=base_lat if effective_return else None,
+            end_lng=base_lng if effective_return else None,
+        )
+        route.optimized_order = done_pts + opt["ordered_points"]
+        route.distance_km = opt["distance_km"]
+        route.estimated_duration_min = opt["estimated_duration_min"]
+        route.unique_stops_count = opt["unique_stops_count"]
+        route.route_geometry = opt["geometry"]
+        session_manager.save_session(session)
+
+    preview = build_route_preview(route, route_idx)
+    total_route_packages = sum(len(r.optimized_order or []) for r in session.routes) or 1
+    preview["percentage_load"] = round(len(route.optimized_order or []) / total_route_packages * 100)
+    return {"status": "success", "route": preview}
+
+
 @router.post("/start")
 async def start_routes(session_id: str = Query(...)):
     """Inicia as rotas para entrega."""
