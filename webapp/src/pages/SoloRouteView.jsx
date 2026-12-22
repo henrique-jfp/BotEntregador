@@ -672,6 +672,22 @@ export default function SoloRouteView({ onGoToHistory }) {
   const [voiceCopilotOn, setVoiceCopilotOn] = useState(() => getSavedVoiceCopilot())
   const lastSpokenStopRef = useRef(null)
 
+  // Copiloto por Voz: anuncia automaticamente ao avançar para uma nova parada (inclusive via notificação Waze)
+  useEffect(() => {
+    if (!voiceCopilotOn || !activeRoute || activeRoute.status !== 'active') return
+    const curStops = activeRoute.stops || []
+    const curNext = curStops.find((s) => s.status === 'pending') || null
+    if (!curNext) return
+    const curDone = (activeRoute.delivered_count || 0) + (activeRoute.failed_count || 0)
+    const curStarted = Boolean(activeRoute.started_at)
+    if (!curStarted && curDone === 0) return
+    const key = `${activeRoute.id}:${curNext.index}`
+    if (lastSpokenStopRef.current !== key) {
+      lastSpokenStopRef.current = key
+      speakStopAnnouncement(curNext, { isFirst: curDone === 0 })
+    }
+  }, [voiceCopilotOn, activeRoute])
+
   const handleToggleVoiceCopilot = () => {
     const nextVal = !voiceCopilotOn
     setVoiceCopilotOn(nextVal)
@@ -1278,17 +1294,6 @@ export default function SoloRouteView({ onGoToHistory }) {
   const nextStop = stops.find((s) => s.status === 'pending') || null
   const isFinished = !nextStop && totalStops > 0
   const isStarted = Boolean(activeRoute.started_at)
-
-  // Copiloto por Voz: anuncia automaticamente ao avançar para uma nova parada (inclusive via notificação Waze)
-  useEffect(() => {
-    if (!voiceCopilotOn || !activeRoute || activeRoute.status !== 'active' || !nextStop) return
-    if (!isStarted && doneCount === 0) return
-    const key = `${activeRoute.id}:${nextStop.index}`
-    if (lastSpokenStopRef.current !== key) {
-      lastSpokenStopRef.current = key
-      speakStopAnnouncement(nextStop, { isFirst: doneCount === 0 })
-    }
-  }, [voiceCopilotOn, activeRoute?.id, activeRoute?.status, nextStop?.index, isStarted, doneCount])
 
   // Ritmo ao Vivo: calcula previsão de término e adiantamento/atraso com base no ritmo real
   const livePace = (() => {
