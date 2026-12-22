@@ -75,6 +75,10 @@ def _pair_key(vehicle: str, a: Tuple[float, float], b: Tuple[float, float]) -> s
 
 
 def get_google_maps_api_key() -> Optional[str]:
+    # Trava de segurança: Google Routes API desativada por padrão para evitar cobrança por elemento.
+    # Só habilita se ENABLE_GOOGLE_ROUTES=true estiver explicitamente configurado no ambiente.
+    if (os.getenv("ENABLE_GOOGLE_ROUTES") or "").strip().lower() not in ("1", "true", "yes"):
+        return None
     for env_name in ("GOOGLE_MAPS_API_KEY", "GOOGLE_API_KEY", "MAPS_API_KEY"):
         val = (os.getenv(env_name) or "").strip()
         if val:
