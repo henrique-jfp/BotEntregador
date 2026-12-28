@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef } from 'react'
-import { MapContainer, TileLayer, Polyline, Marker, Popup, useMap } from 'react-leaflet'
-import { Maximize2 } from 'lucide-react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { MapContainer, TileLayer, Polyline, Marker, Circle, Popup, useMap } from 'react-leaflet'
+import { Maximize2, LocateFixed } from 'lucide-react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { CARTO_VOYAGER_TILES, computeSmartRouteBoundsPoints } from '../lib/mapTiles'
@@ -30,6 +30,31 @@ function FitBoundsHelper({ points, fitTriggerRef }) {
   }, [doFit, fitTriggerRef])
 
   return null
+}
+
+function CenterUserHelper({ centerUserTriggerRef, userPos }) {
+  const map = useMap()
+  useEffect(() => {
+    if (!centerUserTriggerRef) return
+    centerUserTriggerRef.current = () => {
+      if (map && userPos) {
+        map.flyTo([userPos.lat, userPos.lng], Math.max(map.getZoom(), 16), { duration: 0.5 })
+      }
+    }
+  }, [map, userPos, centerUserTriggerRef])
+  return null
+}
+
+function makeUserLocationIcon() {
+  return L.divIcon({
+    className: 'solo-user-gps-pin',
+    html: `<div style="position:relative;width:20px;height:20px;display:flex;align-items:center;justify-content:center">
+      <span style="position:absolute;inset:-6px;border-radius:50%;background:rgba(37,99,235,0.28);animation:pulse 1.8s infinite"></span>
+      <span style="width:14px;height:14px;border-radius:50%;background:#2563EB;border:2.5px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.45)"></span>
+    </div>`,
+    iconSize: [20, 20],
+    iconAnchor: [10, 10],
+  })
 }
 
 function makeStartIcon() {
@@ -81,6 +106,29 @@ function makeStopIcon(index, status, isCurrent, packagesCount = 1) {
  */
 export default function SoloRouteMap({ route, nextStopIndex = null, selectedStopIndex = null, onSelectStop = null }) {
   const fitTriggerRef = useRef(null)
+  const centerUserTriggerRef = useRef(null)
+  const [userPos, setUserPos] = useState(null)
+
+  // Rastreia posição GPS ao vivo enquanto o mapa estiver aberto na rota
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) return
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        setUserPos({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: pos.coords.accuracy || 0,
+        })
+      },
+      () => {},
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+    )
+    return () => {
+      try {
+        navigator.geolocation.clearWatch(watchId)
+      } catch {}
+    }
+  }, [])
 
   const { polylineCoords, boundsPoints, center, showEndPin } = useMemo(() => {
     if (!route) {
@@ -143,14 +191,26 @@ export default function SoloRouteMap({ route, nextStopIndex = null, selectedStop
       style={{ height: '300px', width: '100%', position: 'relative', zIndex: 1 }}
       className="rounded-2xl overflow-hidden border border-gray-200 dark:border-[#334155]"
     >
-      <button
-        type="button"
-        onClick={() => fitTriggerRef.current && fitTriggerRef.current()}
-        title="Centralizar nas paradas"
-        className="absolute top-2.5 right-2.5 z-[400] px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-[#0F172A]/95 text-gray-800 dark:text-white text-xs font-bold shadow-md border border-gray-200 dark:border-[#334155] flex items-center gap-1 hover:bg-emerald-50"
-      >
-        <Maximize2 size={13} /> Centralizar paradas
-      </button>
+      <div className="absolute top-2.5 right-2.5 z-[400] flex flex-col gap-1.5 items-end">
+        <button
+          type="button"
+          onClick={() => fitTriggerRef.current && fitTriggerRef.current()}
+          title="Centralizar nas paradas"
+          className="px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-[#0F172A]/95 text-gray-800 dark:text-white text-xs font-bold shadow-md border border-gray-200 dark:border-[#334155] flex items-center gap-1 hover:bg-emerald-50"
+        >
+          <Maximize2 size={13} /> Centralizar paradas
+        </button>
+        {userPos && (
+          <button
+            type="button"
+            onClick={() => centerUserTriggerRef.current && centerUserTriggerRef.current()}
+            title="Ir para minha localização atual"
+            className="px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-md flex items-center gap-1"
+          >
+            <LocateFixed size={13} /> Minha posição
+          </button>
+        )}
+      </div>
 
       <MapContainer
         key={route.id}
@@ -163,6 +223,7 @@ export default function SoloRouteMap({ route, nextStopIndex = null, selectedStop
         <TileLayer url={CARTO_VOYAGER_TILES} maxZoom={19} />
 
         <FitBoundsHelper points={boundsPoints} fitTriggerRef={fitTriggerRef} />
+        <CenterUserHelper centerUserTriggerRef={centerUserTriggerRef} userPos={userPos} />
 
         {polylineCoords.length >= 2 && (
           <Polyline
@@ -229,6 +290,32 @@ export default function SoloRouteMap({ route, nextStopIndex = null, selectedStop
               </div>
             </Popup>
           </Marker>
+        )}
+
+        {userPos && (
+          <>
+            {userPos.accuracy > 0 && userPos.accuracy <= 150 && (
+              <Circle
+                center={[userPos.lat, userPos.lng]}
+                radius={userPos.accuracy}
+                pathOptions={{
+                  color: '#2563EB',
+                  fillColor: '#3B82F6',
+                  fillOpacity: 0.12,
+                  weight: 1,
+                }}
+              />
+            )}
+            <Marker
+              position={[userPos.lat, userPos.lng]}
+              icon={makeUserLocationIcon()}
+              zIndexOffset={900}
+            >
+              <Popup>
+                <div className="text-xs font-bold">📍 Você está aqui</div>
+              </Popup>
+            </Marker>
+          </>
         )}
       </MapContainer>
     </div>
